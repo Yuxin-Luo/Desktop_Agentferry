@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Aemeath
+Comment=Linux desktop pet + Claude Code companion
+Exec=aemeath
+Icon=aemeath
+Type=Application
+Categories=Utility;
+Terminal=false

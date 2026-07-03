@@ -20,6 +20,9 @@ dev = [
     "pytest-qt>=4.2",
 ]
 
+[project.scripts]
+aemeath = "src.main:run"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
