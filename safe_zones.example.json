@@ -1,0 +1,7 @@
+{
+  "code_cli": {"base_url": "https://api.anthropic.com", "api_key": "", "model": "claude-sonnet-5"},
+  "chat_api": {"base_url": "https://api.anthropic.com", "api_key": "", "model": "claude-haiku-4-5-20251001"},
+  "safe_zones": [
+    {"name": "projects", "path": "/home/me/projects", "default": true}
+  ]
+}
