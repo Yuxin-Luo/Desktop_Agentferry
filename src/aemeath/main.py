@@ -6,25 +6,25 @@ from typing import Optional
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
-from src.pet.window import PetWindow
-from src.pet.state_machine import PetStateMachine, PetState, EVENT
-from src.pet.state_trigger import StateTrigger
-from src.pet.character import Character
-from src.pet.menu import build_pet_menu
-from src.pet.hover_bubble import HoverBubble
+from pet.window import PetWindow
+from pet.state_machine import PetStateMachine, PetState, EVENT
+from pet.state_trigger import StateTrigger
+from pet.character import Character
+from pet.menu import build_pet_menu
+from pet.hover_bubble import HoverBubble
 
-from src.chat.history import History
-from src.chat.runner import ChatRunner
-from src.chat.dialog_window import ChatDialog
-from src.llm.anthropic_client import make_client
+from chat.history import History
+from chat.runner import ChatRunner
+from chat.dialog_window import ChatDialog
+from llm.anthropic_client import make_client
 
-from src.cli.runner import ClaudeCodeRunner
-from src.cli.event_mapper import cc_event_to_pet_state
-from src.cli import permission_dialog
+from cli.runner import ClaudeCodeRunner
+from cli.event_mapper import cc_event_to_pet_state
+from cli import permission_dialog
 
-from src.utils.x11_title_watch import X11TitleWatcher
-from src.utils.errors import ERROR_FALLBACK_PHRASE
-from src.utils.log import get_logger
+from utils.x11_title_watch import X11TitleWatcher
+from utils.errors import ERROR_FALLBACK_PHRASE
+from utils.log import get_logger
 
 
 _log = get_logger("aemeath.main")
@@ -44,7 +44,7 @@ class Orchestrator:
         cfg_dir = Path.home() / ".config" / "agentferry"
         self.settings_path = cfg_dir / "settings.json"
         # late import to keep side-effect-free for tests that build_app
-        from src.config.settings import load_settings
+        from config.settings import load_settings
         self.settings = load_settings(self.settings_path)
 
         # pet

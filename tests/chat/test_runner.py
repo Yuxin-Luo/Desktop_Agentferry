@@ -1,6 +1,6 @@
-from src.chat.runner import ChatRunner
-from src.chat.history import History
-from src.pet.character import Character
+from chat.runner import ChatRunner
+from chat.history import History
+from pet.character import Character
 
 
 class _FakeStream:
@@ -41,7 +41,7 @@ def test_runner_falls_back_on_error():
             @staticmethod
             def stream(*a, **kw):
                 raise RuntimeError("rate limit")
-    from src.utils.errors import ERROR_FALLBACK_PHRASE
+    from utils.errors import ERROR_FALLBACK_PHRASE
     c = Character.from_markdown("# 桌宠人设\n## 基本\n- 名字: Aemeath\n")
     r = ChatRunner(client=_BoomClient(), character=c, history=History(max_turns=10))
     out = list(r.stream_reply("x"))

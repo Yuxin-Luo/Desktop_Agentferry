@@ -1,5 +1,5 @@
-from src.utils.x11_title_watch import X11TitleWatcher, title_to_state
-from src.pet.state_machine import PetState
+from utils.x11_title_watch import X11TitleWatcher, title_to_state
+from pet.state_machine import PetState
 
 
 def test_title_to_state_thinking():

@@ -1,5 +1,5 @@
 from pathlib import Path
-from src.config.wizard import run_first_time
+from config.wizard import run_first_time
 
 
 def test_wizard_creates_settings(tmp_path: Path, monkeypatch):

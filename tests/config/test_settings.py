@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 import pytest
-from src.config.settings import AppSettings, CodeCli, ChatApi, SafeZone, load_settings, save_settings
+from config.settings import AppSettings, CodeCli, ChatApi, SafeZone, load_settings, save_settings
 
 
 def test_roundtrip(tmp_path: Path):

@@ -4,7 +4,7 @@ monkeypatch fixture cleanly — no pytest.MonkeyPatch() as constructor, no _spaw
 import json
 import pytest
 
-from src.cli.runner import ClaudeCodeRunner
+from cli.runner import ClaudeCodeRunner
 
 
 class _FakePopen:
@@ -37,7 +37,7 @@ def test_runner_parses_stream_json(monkeypatch, tmp_path):
             return _FakePopen(script_lines)
         return fake
 
-    monkeypatch.setattr("src.cli.runner.subprocess.Popen", fake_popen(lines))
+    monkeypatch.setattr("cli.runner.subprocess.Popen", fake_popen(lines))
     r = ClaudeCodeRunner(safe_zone_path=tmp_path, base_url="http://x", api_key="k", model="m")
     r.start()
     events = list(r.stream_events())
@@ -54,7 +54,7 @@ def test_runner_safe_zone_passed_via_cwd(monkeypatch, tmp_path):
         captured.update(kwargs)
         return _FakePopen([])
 
-    monkeypatch.setattr("src.cli.runner.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("cli.runner.subprocess.Popen", fake_popen)
     r = ClaudeCodeRunner(safe_zone_path=tmp_path, base_url="u", api_key="k", model="m")
     r.start()
     assert captured.get("cwd") == str(tmp_path)

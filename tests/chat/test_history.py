@@ -1,4 +1,4 @@
-from src.chat.history import History
+from chat.history import History
 
 
 def test_append_and_get():

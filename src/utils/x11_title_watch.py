@@ -2,7 +2,7 @@ from __future__ import annotations
 import re
 from typing import Optional, Callable
 
-from src.pet.state_machine import PetState
+from pet.state_machine import PetState
 
 _PATTERNS = [
     (re.compile(r"thinking|\bworking\b|\.\.\.|\bwait\b", re.I), PetState.CLI_THINKING),

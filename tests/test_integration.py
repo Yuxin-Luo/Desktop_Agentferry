@@ -6,8 +6,8 @@ from PyQt6.QtCore import QTimer
 import pytest
 from unittest.mock import MagicMock
 
-from src.main import build_app
-from src.pet.state_machine import PetState, EVENT
+from aemeath.main import build_app
+from pet.state_machine import PetState, EVENT
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def test_pet_reacts_to_fake_cc_event(qapp):
 
 def test_permission_dialog_denied_blocks_event(qapp, monkeypatch):
     """permission_ask + user denies -> _cc_poll returns None, state stays IDLE."""
-    from src.cli import permission_dialog as pd
+    from cli import permission_dialog as pd
 
     orch = build_app(show_window=False)
 
@@ -52,7 +52,7 @@ def test_permission_dialog_denied_blocks_event(qapp, monkeypatch):
 
 def test_permission_dialog_approved_continues_processing(qapp, monkeypatch):
     """permission_ask + user approves -> dialog called with description, event returned."""
-    from src.cli import permission_dialog as pd
+    from cli import permission_dialog as pd
 
     orch = build_app(show_window=False)
 

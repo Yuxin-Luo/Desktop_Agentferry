@@ -1,5 +1,5 @@
 import textwrap
-from src.pet.character import Character
+from pet.character import Character
 
 def test_parse_basic():
     md = textwrap.dedent("""

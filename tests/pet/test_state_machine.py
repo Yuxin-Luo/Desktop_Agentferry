@@ -1,5 +1,5 @@
 import pytest
-from src.pet.state_machine import PetState, EVENT, TRANSITIONS, next_state
+from pet.state_machine import PetState, EVENT, TRANSITIONS, next_state
 
 
 ALL_STATES = list(PetState)

@@ -1,8 +1,8 @@
 from pathlib import Path
 import pytest
 
-from src.cli.safe_zone import resolve_zone, OutsideSafeZone, assert_within
-from src.config.settings import SafeZone
+from cli.safe_zone import resolve_zone, OutsideSafeZone, assert_within
+from config.settings import SafeZone
 
 
 @pytest.fixture

@@ -2,10 +2,10 @@
 from __future__ import annotations
 from typing import Iterator, Optional
 
-from src.pet.character import Character
-from src.chat.history import History
-from src.utils.errors import ERROR_FALLBACK_PHRASE
-from src.utils.log import get_logger
+from pet.character import Character
+from chat.history import History
+from utils.errors import ERROR_FALLBACK_PHRASE
+from utils.log import get_logger
 
 _log = get_logger("aemeath.chat")
 _LOG_PATH = None

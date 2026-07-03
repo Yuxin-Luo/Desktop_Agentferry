@@ -1,5 +1,5 @@
-from src.cli.event_mapper import cc_event_to_pet_state, EVENT, normalize
-from src.pet.state_machine import PetState, EVENT as PET_EVT
+from cli.event_mapper import cc_event_to_pet_state, EVENT, normalize
+from pet.state_machine import PetState, EVENT as PET_EVT
 
 
 def test_thinking_maps_to_cli_thinking():

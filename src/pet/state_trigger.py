@@ -4,7 +4,7 @@ import time
 from typing import Callable, Optional
 
 from .state_machine import EVENT, PetStateMachine
-from ..utils.log import get_logger
+from utils.log import get_logger
 
 
 _log = get_logger("aemeath.trigger")

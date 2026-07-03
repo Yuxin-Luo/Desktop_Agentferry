@@ -3,8 +3,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt6.QtWidgets import QApplication
-from src.pet.animation_player import gif_for_state, GIF_PATHS
-from src.pet.state_machine import PetState
+from pet.animation_player import gif_for_state, GIF_PATHS
+from pet.state_machine import PetState
 
 
 @pytest.fixture

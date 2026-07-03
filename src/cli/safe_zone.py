@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional
 
-from src.config.settings import SafeZone
+from config.settings import SafeZone
 
 
 class OutsideSafeZone(Exception):

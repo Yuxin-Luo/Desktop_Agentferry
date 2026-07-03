@@ -4,10 +4,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication
 import pytest
 
-from src.chat.dialog_window import ChatDialog
-from src.chat.history import History
-from src.chat.runner import ChatRunner
-from src.pet.character import Character
+from chat.dialog_window import ChatDialog
+from chat.history import History
+from chat.runner import ChatRunner
+from pet.character import Character
 
 
 class _Idle:

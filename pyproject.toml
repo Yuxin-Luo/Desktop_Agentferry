@@ -21,10 +21,13 @@ dev = [
 ]
 
 [project.scripts]
-aemeath = "src.main:run"
+aemeath = "aemeath:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
 
 [tool.pytest.ini_options]
 addopts = "-ra -q"

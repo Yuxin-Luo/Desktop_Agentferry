@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication, QWidget
 import pytest
 
-from src.pet.hover_bubble import HoverBubble
+from pet.hover_bubble import HoverBubble
 
 
 @pytest.fixture

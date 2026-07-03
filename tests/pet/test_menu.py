@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication, QMenu
 import pytest
 
-from src.pet.menu import build_pet_menu
+from pet.menu import build_pet_menu
 
 
 @pytest.fixture

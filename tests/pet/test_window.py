@@ -4,8 +4,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication
 import pytest
 
-from src.pet.window import PetWindow
-from src.pet.state_machine import PetState
+from pet.window import PetWindow
+from pet.state_machine import PetState
 
 
 @pytest.fixture

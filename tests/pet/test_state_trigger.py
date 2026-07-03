@@ -5,8 +5,8 @@ from PyQt6.QtWidgets import QApplication
 from unittest.mock import MagicMock
 import pytest
 
-from src.pet.state_machine import PetStateMachine, PetState, EVENT
-from src.pet.state_trigger import StateTrigger
+from pet.state_machine import PetStateMachine, PetState, EVENT
+from pet.state_trigger import StateTrigger
 
 
 class _FakeWindow:
