@@ -84,6 +84,76 @@ def test_right_click_then_open_chat_does_not_sip_abort(app):
     assert orch.sm.state == PetState.CHAT_ACTIVE
 
 
+def test_reopen_chat_keeps_same_dialog_instance(app):
+    """Regression: minimizing dialog and reopening must not recreate it.
+
+    History: `_open_chat` checked `dialog is None or not dialog.isVisible()`,
+    so a minimized dialog got reconstructed on the next right-click — racing
+    with the previous dialog's deferred closeEvent and producing a phantom
+    dialog that didn't actually show.
+    """
+    orch = build_app(show_window=True)
+    orch.window.show()
+
+    target = None
+    closure = orch.window.contextMenuEvent.__closure__ or []
+    menu = next((c.cell_contents for c in closure
+                 if hasattr(c.cell_contents, "addAction")), None)
+    target = next((a for a in menu.actions() if "打开对话" in (a.text() or "")), None)
+    target.trigger()
+    first_dialog = orch.dialog
+    assert first_dialog is not None
+
+    # Simulate minimize: dialog hides itself
+    first_dialog.hide()
+    assert not first_dialog.isVisible()
+
+    # Reopen — must use the SAME dialog instance
+    target.trigger()
+    second_dialog = orch.dialog
+    assert second_dialog is first_dialog, "dialog was rebuilt on reopen"
+    assert second_dialog.isVisible()
+
+
+def test_close_chat_does_not_quit_app(app):
+    """Regression: closing dialog must not quit the aemeath app.
+
+    History: dialog's `close()` triggered Qt's quitOnLastWindowClosed because
+    the pet window (Tool + Frameless + WA_TransparentForMouseEvents) was
+    sometimes classified as inactive, making the dialog the last visible
+    top-level window.  The app then exited when the dialog was closed.
+
+    We monkeypatch `app.quit()` to count calls and confirm pressing ESC
+    inside the dialog does not call it.
+    """
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    # Reload fresh app for this test
+    app2 = QApplication.instance() or QApplication([])
+    orch = build_app(show_window=True)
+    orch.window.show()
+
+    target = next(
+        (a for a in next(
+            c.cell_contents for c in
+            (orch.window.contextMenuEvent.__closure__ or [])
+            if hasattr(c.cell_contents, "addAction")
+        ).actions() if "打开对话" in (a.text() or "")
+    ), None)
+    target.trigger()
+    dlg = orch.dialog
+    quit_calls = []
+    orig_quit = orch.app.quit
+    orch.app.quit = lambda *a, **kw: quit_calls.append(1) or orig_quit()
+
+    # Press ESC inside dialog
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QKeyEvent
+    ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(dlg, ev)
+    assert not quit_calls, "aemeath app must not quit on chat dialog close"
+
+
 def test_patched_handlers_return_none(app):
     """Static guard: every monkey-patched QWidget event handler in main._wire_menu and
     main._install_hover_timer must have None as its explicit `return` value.

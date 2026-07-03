@@ -34,15 +34,16 @@ def test_permission_dialog_denied_blocks_event(qapp, monkeypatch):
 
     orch = build_app(show_window=False)
 
-    # Fresh mock runner that yields a permission_ask event
-    fake_runner = MagicMock()
-    fake_runner.stream_events.return_value = iter([
-        {"type": "raw", "data": {
-            "type": "permission_ask",
-            "description": "写入文件 /tmp/test.txt"
-        }},
-    ])
-    orch.cc_runner = fake_runner
+    # _cc_poll drains events from cc_stream.queue, so we bypass the QThread
+    # by injecting a fake stream that returns the events directly.
+    class _FakeStream:
+        def drain(self):
+            return [{"type": "raw", "data": {
+                "type": "permission_ask",
+                "description": "写入文件 /tmp/test.txt",
+            }}]
+    orch.cc_stream = _FakeStream()
+    orch.cc_runner = MagicMock()
 
     monkeypatch.setattr(pd, "ask", lambda *a, **kw: False)
     result = orch._cc_poll()
@@ -56,14 +57,14 @@ def test_permission_dialog_approved_continues_processing(qapp, monkeypatch):
 
     orch = build_app(show_window=False)
 
-    fake_runner = MagicMock()
-    fake_runner.stream_events.return_value = iter([
-        {"type": "raw", "data": {
-            "type": "permission_ask",
-            "description": "写入文件 /tmp/test.txt"
-        }},
-    ])
-    orch.cc_runner = fake_runner
+    class _FakeStream:
+        def drain(self):
+            return [{"type": "raw", "data": {
+                "type": "permission_ask",
+                "description": "写入文件 /tmp/test.txt",
+            }}]
+    orch.cc_stream = _FakeStream()
+    orch.cc_runner = MagicMock()
 
     captured_desc = []
     def capture_ask(parent, desc):

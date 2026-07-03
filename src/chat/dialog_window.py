@@ -2,7 +2,7 @@
 from __future__ import annotations
 from typing import Callable, Optional
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtGui import QCloseEvent, QKeyEvent
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QTextBrowser, QLineEdit
 
 
@@ -23,7 +23,20 @@ class ChatDialog(QWidget):
         lay.addWidget(self.text_browser)
         lay.addWidget(self.input_line)
 
-        self.on_event_to_pet("open_chat")
+        # Defer the OPEN_CHAT signal until the dialog is actually visible — emits
+        # from __init__ would fire before the widget is shown, which some PyQt6
+        # versions (6.7+) treat as a state-machine violation.
+        # The orchestrator side calls show() right after construction, so we
+        # connect to showEvent.
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        # Emit ONCE on the first show.  Subsequent show() calls (after hide) must
+        # not re-emit, otherwise the pet state would oscillate between IDLE and
+        # CHAT_ACTIVE on every re-open.
+        if not getattr(self, "_open_emitted", False):
+            self._open_emitted = True
+            self.on_event_to_pet("open_chat")
 
     def _on_send(self):
         text = self.input_line.text().strip()
@@ -45,7 +58,19 @@ class ChatDialog(QWidget):
 
     def keyPressEvent(self, ev: QKeyEvent):
         if ev.key() == Qt.Key.Key_Escape:
-            self.close()
-            self.on_event_to_pet("close_chat")
+            self._hide_and_notify()
         else:
             super().keyPressEvent(ev)
+
+    def closeEvent(self, ev: QCloseEvent):
+        """Don't actually close the dialog (which would trigger Qt's
+        quitOnLastWindowClosed and kill the whole aemeath app if the pet
+        window is currently considered inactive).  Just hide + emit close_chat
+        so the pet state machine can react.
+        """
+        ev.ignore()
+        self._hide_and_notify()
+
+    def _hide_and_notify(self):
+        self.hide()
+        self.on_event_to_pet("close_chat")

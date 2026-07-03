@@ -98,19 +98,100 @@ class Orchestrator:
             self._open_chat()
         elif key == "cc_task":
             self._start_cc()
+        elif key == "safe_zone":
+            self._open_safe_zone_settings()
+        elif key == "toggle_mute":
+            self.muted = not self.muted
+            _log.info(f"mute toggled: {self.muted}")
+        elif key == "view_log":
+            self._open_log_viewer()
         elif key == "quit":
             self.app.quit()
-        # ... other keys deferred
 
     def _open_chat(self):
-        if self.dialog is None or not self.dialog.isVisible():
+        if self.dialog is None:
             client = make_client(self.settings.chat_api.base_url, self.settings.chat_api.api_key)
             runner = ChatRunner(client=client, character=self.character, history=self.history,
                                 model=self.settings.chat_api.model)
             self.dialog = ChatDialog(runner=runner,
                                      on_event_to_pet=self._on_dialog_event,
                                      parent=None)
-            self.dialog.show()
+        # Always show+raise+focus, even on re-open.  hide()/minimize() keeps
+        # the QWidget alive so we never reconstruct (which would also reset
+        # the streaming buffer and history mid-flight).
+        self.dialog.show()
+        self.dialog.raise_()
+        self.dialog.activateWindow()
+
+    def _open_safe_zone_settings(self):
+        """Pop a minimal zone editor: list existing zones, allow add/remove/save.
+
+        Saves back to ~/.config/agentferry/settings.json and re-loads into self.settings
+        so subsequent Claude Code runs use the new path immediately.
+        """
+        from config.settings import save_settings, load_settings, SafeZone
+        from PyQt6.QtWidgets import QDialog, QVBoxLayout, QListWidget, QPushButton, QInputDialog
+        dlg = QDialog(self.window)
+        dlg.setWindowTitle("安全区设置")
+        dlg.resize(420, 300)
+        lay = QVBoxLayout(dlg)
+        lst = QListWidget(dlg)
+        for z in self.settings.safe_zones:
+            lst.addItem(f"{'[默认]' if z.default else '     '} {z.name}: {z.path}")
+        lay.addWidget(lst)
+
+        def add_zone():
+            p, ok = QInputDialog.getText(dlg, "添加安全区", "绝对路径:")
+            if not ok or not p.strip():
+                return
+            np = Path(p.strip()).expanduser()
+            if not np.exists():
+                from PyQt6.QtWidgets import QMessageBox
+                QMessageBox.warning(dlg, "路径不存在", f"{np} 不存在。\n请先在文件系统创建。")
+                return
+            name = np.name or str(np)
+            default = not self.settings.safe_zones
+            self.settings.safe_zones.append(SafeZone(name=name, path=str(np), default=default))
+            lst.clear()
+            for z in self.settings.safe_zones:
+                lst.addItem(f"{'[默认]' if z.default else '     '} {z.name}: {z.path}")
+            save_settings(self.settings, self.settings_path)
+            _log.info(f"safe zone added: {np}")
+
+        def del_zone():
+            r = lst.currentRow()
+            if r < 0 or r >= len(self.settings.safe_zones):
+                return
+            self.settings.safe_zones.pop(r)
+            lst.clear()
+            for z in self.settings.safe_zones:
+                lst.addItem(f"{'[默认]' if z.default else '     '} {z.name}: {z.path}")
+            save_settings(self.settings, self.settings_path)
+            _log.info(f"safe zone removed (row {r})")
+
+        btn_add = QPushButton("➕ 添加", dlg)
+        btn_add.clicked.connect(add_zone)
+        btn_del = QPushButton("➖ 删除选中", dlg)
+        btn_del.clicked.connect(del_zone)
+        from PyQt6.QtWidgets import QHBoxLayout
+        row = QHBoxLayout()
+        row.addWidget(btn_add)
+        row.addWidget(btn_del)
+        lay.addLayout(row)
+        dlg.exec()
+
+    def _open_log_viewer(self):
+        """Open chat_errors.log in a viewer (xdg-open or just log path popup)."""
+        from PyQt6.QtWidgets import QMessageBox
+        p = Path.home() / ".config/agentferry" / "chat_errors.log"
+        if not p.exists():
+            QMessageBox.information(self.window, "日志", "暂无错误日志。")
+            return
+        try:
+            import subprocess
+            subprocess.Popen(["xdg-open", str(p)])
+        except Exception as e:
+            QMessageBox.information(self.window, "日志路径", f"{p}\n（xdg-open 失败: {e}）")
 
     def _on_dialog_event(self, evt: str):
         m = {
@@ -123,6 +204,7 @@ class Orchestrator:
             self.sm.on_event(m)
 
     def _start_cc(self):
+        from cli.cc_stream_reader import CCStreamReader
         zone = next((z for z in self.settings.safe_zones if z.default), None) or (
             self.settings.safe_zones[0] if self.settings.safe_zones else None
         )
@@ -136,6 +218,11 @@ class Orchestrator:
             model=self.settings.code_cli.model,
         )
         self.cc_runner.start()
+        # Background QThread reads stdout off the Qt main thread.  Without it
+        # the synchronous `for line in proc.stdout` blocks Qt and yields at
+        # most one line per 500ms tick → pet state lags CC by seconds.
+        self.cc_stream = CCStreamReader(self.cc_runner)
+        self.cc_stream.start()
         self.window.set_state(PetState.IDLE)
         self.sm.on_event(EVENT.CC_START)
         # Option A: xterm_xid=0 placeholder; future upgrade via xdotool search --pid $CC_PID
@@ -151,9 +238,10 @@ class Orchestrator:
         self.cc_poll_timer.start(500)
 
     def _cc_poll(self):
-        if not self.cc_runner:
+        if not self.cc_runner or not getattr(self, "cc_stream", None):
             return None
-        for raw in list(self.cc_runner.stream_events()) or []:
+        events = self.cc_stream.drain()
+        for raw in events:
             data = raw.get("data") or {}
             # Intercept permission_ask: show modal dialog, return None if denied
             if data.get("type") == "permission_ask":
