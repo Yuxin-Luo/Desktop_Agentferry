@@ -3,8 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication
 
 from src.pet.window import PetWindow
 from src.pet.state_machine import PetStateMachine, PetState, EVENT
@@ -20,7 +20,6 @@ from src.llm.anthropic_client import make_client
 
 from src.cli.runner import ClaudeCodeRunner
 from src.cli.event_mapper import cc_event_to_pet_state
-from src.cli.safe_zone import resolve_zone
 
 from src.utils.x11_title_watch import X11TitleWatcher
 from src.utils.errors import ERROR_FALLBACK_PHRASE
@@ -68,6 +67,9 @@ class Orchestrator:
         # hover bubble
         self.bubble = HoverBubble(self.window, ["嗯哼~"])
         self.bubble.hide()
+
+        # per-state timeout helper
+        self._state_timer: Optional[QTimer] = None
 
         # hooks
         self._wire_menu()
@@ -173,8 +175,6 @@ class Orchestrator:
         t.timeout.connect(on_enter)
 
     # --- per-state timeout helper ---
-    _state_timer: Optional[QTimer] = None
-
     def _schedule_state_timeouts(self, s: PetState):
         """Schedule a single-shot QTimer to fire TIMEOUT_X if state sits too long."""
         if s not in _STATE_TIMEOUTS:
