@@ -1,0 +1,5 @@
+PyQt6>=6.6
+anthropic>=0.40
+python-xlib>=0.33
+pytest>=8.0
+pytest-qt>=4.2
