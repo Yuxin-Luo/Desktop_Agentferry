@@ -85,7 +85,12 @@ class Orchestrator:
 
     def _wire_menu(self):
         menu = build_pet_menu(on_action=self._on_menu_action)
-        self.window.contextMenuEvent = lambda ev: menu.exec(ev.globalPos())
+        # Monkey-patched QWidget event handler must return None (sip void contract);
+        # see _install_hover_timer for the same safeguard.
+        def _on_context_menu(ev):
+            menu.exec(ev.globalPos())
+            return None
+        self.window.contextMenuEvent = _on_context_menu
 
     def _on_menu_action(self, key: str):
         _log.debug(f"menu action: {key}")
@@ -179,8 +184,17 @@ class Orchestrator:
             self.bubble.show_near(self.window)
         def on_leave():
             pass
-        self.window.enterEvent = lambda ev: t.start(2000) if not t.isActive() else None
-        self.window.leaveEvent = lambda ev: None
+        # NOTE: monkey-patched QWidget event handlers in PyQt6 must return None —
+        # sip wrapper validates the C++ `void` return type and rejects any non-None
+        # Python value (including bool/int from QTimer.start overloads).
+        def _on_window_enter(ev):
+            if not t.isActive():
+                t.start(2000)
+            return None
+        def _on_window_leave(ev):
+            return None
+        self.window.enterEvent = _on_window_enter
+        self.window.leaveEvent = _on_window_leave
         t.timeout.connect(on_enter)
 
     # --- per-state timeout helper ---
