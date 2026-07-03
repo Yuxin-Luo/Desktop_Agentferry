@@ -1,6 +1,7 @@
 """Bind a child window (terminal) to the pet window as transient_for.
 
-Header: original code; uses python-xlib.
+Original code for Aemeath; uses python-xlib.
+SPDX-License-Identifier: GPL-3.0-or-later
 """
 from __future__ import annotations
 from Xlib import X, display, Xatom

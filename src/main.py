@@ -20,6 +20,7 @@ from src.llm.anthropic_client import make_client
 
 from src.cli.runner import ClaudeCodeRunner
 from src.cli.event_mapper import cc_event_to_pet_state
+from src.cli import permission_dialog
 
 from src.utils.x11_title_watch import X11TitleWatcher
 from src.utils.errors import ERROR_FALLBACK_PHRASE
@@ -148,7 +149,15 @@ class Orchestrator:
         if not self.cc_runner:
             return None
         for raw in list(self.cc_runner.stream_events()) or []:
-            ev = cc_event_to_pet_state(raw.get("data") or {})
+            data = raw.get("data") or {}
+            # Intercept permission_ask: show modal dialog, return None if denied
+            if data.get("type") == "permission_ask":
+                desc = data.get("description") or data.get("text") or data.get("command") or "执行副作用操作"
+                if not permission_dialog.ask(self.window, desc):
+                    _log.debug("permission denied by user")
+                    return None
+                # User approved: fall through to normal event processing
+            ev = cc_event_to_pet_state(data)
             if ev:
                 return ev
         return None

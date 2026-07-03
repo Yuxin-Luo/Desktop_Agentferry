@@ -2,6 +2,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtWidgets import QApplication
+from unittest.mock import MagicMock
 import pytest
 
 from src.pet.state_machine import PetStateMachine, PetState, EVENT
@@ -59,3 +60,15 @@ def test_debounce_repeats(app):
     # and CC_THINKING keeps it; should still only advance the state once visibly
     assert sm.state == PetState.CLI_THINKING
     assert counter["n"] == 3
+
+
+def test_fallback_actually_used_when_primary_none(app):
+    """When primary() returns None and fallback() returns an event, fallback is used."""
+    sm = PetStateMachine()
+    win = _FakeWindow()
+
+    # Fallback returns CC_START (which transitions IDLE -> CLI_THINKING)
+    trig = StateTrigger(sm, primary=lambda: None, fallback=lambda: EVENT.CC_START, window=win)
+    trig.tick()
+    assert sm.state == PetState.CLI_THINKING
+    assert win.last == PetState.CLI_THINKING
