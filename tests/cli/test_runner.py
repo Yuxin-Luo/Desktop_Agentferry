@@ -14,13 +14,33 @@ class _FakePopen:
         self.stdout = iter(script_lines)
         self.stderr = _FakeStderr(stderr_text)
         self.returncode = rc
-        self.stdin = None
+        # dev-doc/20 §3.3: stdin must be a writable pipe-like object for
+        # REPL-mode tests that exercise runner.write().
+        self.stdin = _FakeStdin()
+
+    def poll(self):
+        # None means "still running" — matches real Popen semantics so
+        # runner.is_running() works correctly under test.
+        return None
 
     def terminate(self):
         pass
 
     def wait(self, timeout=None):
         return self.returncode
+
+
+class _FakeStdin:
+    """Captures bytes written by runner.write(); supports .write + .flush."""
+
+    def __init__(self):
+        self.buf: list[str] = []
+
+    def write(self, s: str) -> None:
+        self.buf.append(s)
+
+    def flush(self) -> None:
+        pass
 
 
 class _FakeStderr:
@@ -154,3 +174,102 @@ def test_runner_yields_stderr_after_stdout_eof(monkeypatch, tmp_path):
     assert stderr_events, "stderr content must be surfaced as an event"
     assert "rate limit" in stderr_events[0]["text"]
     assert exit_events and exit_events[0]["code"] == 1
+
+
+# ---- dev-doc/20 §3.3: write() + is_running() -----------------------------
+
+def test_runner_cmd_includes_input_format_stream_json(monkeypatch, tmp_path):
+    """dev-doc/20 §3.3: REPL mode must include --input-format stream-json
+    so stdin user messages are JSON-parseable on the other side."""
+    captured_cmd = {}
+
+    def fake_popen(args, **kwargs):
+        captured_cmd["args"] = args
+        return _FakePopen([])
+
+    monkeypatch.setattr("cli.runner.subprocess.Popen", fake_popen)
+    r = ClaudeCodeRunner(safe_zone_path=tmp_path, base_url="u", api_key="k", model="m", prompt="")
+    r.start()
+    assert "--input-format" in captured_cmd["args"]
+    idx = captured_cmd["args"].index("--input-format")
+    assert captured_cmd["args"][idx + 1] == "stream-json"
+    r.stop()
+
+
+def test_write_sends_json_user_message(monkeypatch, tmp_path):
+    """dev-doc/20 §3.3: write(text) must send a single JSON line to stdin with
+    the makocode-shaped user message ({type, message: {role, content}}).
+    """
+    popen = _FakePopen([])
+    monkeypatch.setattr("cli.runner.subprocess.Popen", lambda *a, **kw: popen)
+
+    r = ClaudeCodeRunner(safe_zone_path=tmp_path, base_url="u", api_key="k", model="m", prompt="")
+    r.start()
+    r.write("hello")
+
+    assert len(popen.stdin.buf) == 1, "write() must emit exactly one line"
+    line = popen.stdin.buf[0]
+    assert line.endswith("\n"), "stdin line must be newline-terminated"
+    payload = json.loads(line.rstrip("\n"))
+    assert payload == {
+        "type": "user",
+        "message": {"role": "user", "content": "hello"},
+    }
+    r.stop()
+
+
+def test_write_handles_chinese_text(monkeypatch, tmp_path):
+    """write() must not escape non-ASCII (CJK input goes through verbatim)."""
+    popen = _FakePopen([])
+    monkeypatch.setattr("cli.runner.subprocess.Popen", lambda *a, **kw: popen)
+
+    r = ClaudeCodeRunner(safe_zone_path=tmp_path, base_url="u", api_key="k", model="m", prompt="")
+    r.start()
+    r.write("你好")
+
+    line = popen.stdin.buf[0].rstrip("\n")
+    payload = json.loads(line)
+    assert payload["message"]["content"] == "你好"
+    r.stop()
+
+
+def test_write_after_stdin_closed_does_not_raise(monkeypatch, tmp_path):
+    """If CC subprocess died, write() must swallow BrokenPipeError rather
+    than crash the orchestrator's _cc_poll loop."""
+    popen = _FakePopen([])
+    # Replace stdin with one that raises BrokenPipeError on write.
+    class _ClosedStdin:
+        def write(self, s):
+            raise BrokenPipeError("stdin closed")
+        def flush(self):
+            pass
+    popen.stdin = _ClosedStdin()
+    monkeypatch.setattr("cli.runner.subprocess.Popen", lambda *a, **kw: popen)
+
+    r = ClaudeCodeRunner(safe_zone_path=tmp_path, base_url="u", api_key="k", model="m", prompt="")
+    r.start()
+    # Must not raise.
+    r.write("anything")
+    r.stop()
+
+
+def test_is_running_returns_true_while_proc_alive(monkeypatch, tmp_path):
+    """is_running() must return True when poll() is None."""
+    popen = _FakePopen([])
+    monkeypatch.setattr("cli.runner.subprocess.Popen", lambda *a, **kw: popen)
+
+    r = ClaudeCodeRunner(safe_zone_path=tmp_path, base_url="u", api_key="k", model="m", prompt="")
+    r.start()
+    assert r.is_running() is True
+    r.stop()
+
+
+def test_is_running_returns_false_after_stop(monkeypatch, tmp_path):
+    """is_running() must return False after stop() cleared self.proc."""
+    popen = _FakePopen([])
+    monkeypatch.setattr("cli.runner.subprocess.Popen", lambda *a, **kw: popen)
+
+    r = ClaudeCodeRunner(safe_zone_path=tmp_path, base_url="u", api_key="k", model="m", prompt="")
+    r.start()
+    r.stop()
+    assert r.is_running() is False

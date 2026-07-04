@@ -81,8 +81,8 @@ def test_mute_checked_reflects_settings(app):
 
 # ---- dev-doc/17 §2.2: music submenu -----------------------------------------
 
-def test_action_submenu_has_music_picker_entry(app):
-    """The '🎬 动作' submenu must contain a '🎵 选曲' entry."""
+def test_top_level_menu_has_music_picker_entry(app):
+    """The top-level menu must contain a '🎵 选曲' entry (dev-doc/19 §2)."""
     from unittest.mock import MagicMock
     import pet.menu as menu_module
     fake_sub = QMenu("🎵 选曲")
@@ -96,19 +96,13 @@ def test_action_submenu_has_music_picker_entry(app):
         menu_module.build_music_submenu = original
     # Verify build_music_submenu was called (meaning it was integrated).
     assert mock_fn.called
-    # Walk to the music submenu.
-    action_menu = None
-    for a in m.actions():
-        if a.menu() is not None and "动作" in (a.text() or ""):
-            action_menu = a.menu()
-            break
-    assert action_menu is not None
+    # Walk top-level actions to find the music submenu.
     music_sub = None
-    for child in action_menu.actions():
-        if child.menu() is not None and "选曲" in (child.text() or ""):
-            music_sub = child.menu()
+    for a in m.actions():
+        if a.menu() is not None and "选曲" in (a.text() or ""):
+            music_sub = a.menu()
             break
-    assert music_sub is not None, "missing 🎵 选曲 submenu inside 动作"
+    assert music_sub is not None, "missing 🎵 选曲 submenu at top level"
 
 
 def test_music_submenu_triggers_play_music_key(app):
@@ -164,15 +158,14 @@ def test_music_submenu_empty_shows_placeholder(app):
 
 # ---- dev-doc/18: music submenu GC regression -------------------------------
 
-def test_action_submenu_keeps_music_submenu_after_return(app):
-    """dev-doc/18: Python GC must not collect the music QMenu after
-    build_pet_menu returns — otherwise action_menu.actions() silently
+def test_top_level_menu_keeps_music_submenu_after_return(app):
+    """dev-doc/20 §2 + dev-doc/18: Python GC must not collect the music
+    QMenu after build_pet_menu returns — otherwise m.actions() silently
     drops the submenu entry.  Regression: this test fails when the
-    builder forgets to setParent(action_menu) before addMenu(music_sub).
+    builder forgets to setParent(m) before addMenu(music_sub).
 
-    We patch build_music_submenu to return a sentinel QMenu whose
-    address we capture, then assert it still appears in
-    action_menu.actions() AFTER a forced gc.collect().
+    Music submenu lives at TOP-LEVEL (peer of 🎬 动作, dev-doc/20 §2),
+    not nested inside 🎬 动作 any more.
     """
     import gc
     from unittest.mock import MagicMock
@@ -190,22 +183,17 @@ def test_action_submenu_keeps_music_submenu_after_return(app):
     finally:
         menu_module.build_music_submenu = original
 
-    action_menu = None
-    for a in m.actions():
-        if a.menu() is not None and "动作" in (a.text() or ""):
-            action_menu = a.menu()
-            break
-    assert action_menu is not None
-
+    # Music submenu now sits at top level (dev-doc/20 §2) — walk m.actions()
+    # directly, NOT action_menu.actions().
     music_sub = None
-    for child in action_menu.actions():
-        if child.menu() is not None and "选曲" in (child.text() or ""):
-            music_sub = child.menu()
+    for a in m.actions():
+        if a.menu() is not None and "选曲" in (a.text() or ""):
+            music_sub = a.menu()
             break
     assert music_sub is not None, (
-        "dev-doc/18: music submenu disappeared after build_pet_menu "
-        "returned — addMenu() needs an explicit setParent() to keep "
-        "the QMenu alive against Python GC"
+        "dev-doc/20 §2: 🎵 选曲 submenu missing at top level — "
+        "build_pet_menu must addMenu(music_sub) on the top-level QMenu, "
+        "and setParent(m) beforehand to keep it alive against Python GC"
     )
     # And the inner sentinel item must still be reachable.
     inner_labels = [a.text() for a in music_sub.actions()]

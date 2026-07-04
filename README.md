@@ -346,7 +346,46 @@ Aemeath 严格按白名单操作。常见原因：
 
 ---
 
-## 12. 路线图
+## 12. 常用配置
+
+### 12.1 如何加歌（dev-doc/20 §6.1）
+
+把 `.mp3` 文件放进 `assets/ameath/sound/music/` 目录即可。右键 aemeath →
+🎵 选曲 会自动列出（最多 15 首，文件名 stem 当标题）。
+
+```bash
+# 例：加一首《雨夜》
+cp ~/Music/雨夜.mp3 assets/ameath/sound/music/
+
+# 重启 aemeath 让 MusicPlayer 重新扫盘
+aemeath
+```
+
+子菜单按文件名升序排序；超出 15 首的部分会被截断（dev-doc/17 §2.2 硬限）。
+
+### 12.2 配置 CC `safe_tools`（dev-doc/20 §6.2）
+
+默认白名单严格 4 项：`{Read, Glob, Grep, LS}`。这 4 项调用时**自动允许**，不弹权限窗。
+
+如果想额外自动允许某些只读工具（例如 `WebSearch`、`WebFetch`），编辑
+`~/.config/agentferry/settings.json`：
+
+```json
+{
+  ...
+  "cc": {
+    "safe_tools": ["WebSearch", "WebFetch"]
+  }
+}
+```
+
+> `safe_tools` 是默认白名单的**追加项**（不是替换）。默认白名单始终生效。
+
+**强约束（dev-doc/20 §3.5 + user decision #7）**：任何涉及**删除 / 写入 / 复制** 等副作用的工具（`Write`、`Edit`、`Copy`、`Delete`、`Bash`、`MultiEdit`、`NotebookEdit`、`Shell`）一律**不会**进白名单，每次都弹权限窗让用户确认。这是 aemeath 的安全政策，没有"总是允许"开关。
+
+---
+
+## 13. 路线图
 
 | 阶段 | 内容 | 状态 |
 |------|------|------|

@@ -23,11 +23,20 @@ from chat.dialog_window import ChatDialog
 from llm.anthropic_client import make_client
 
 from cli.runner import ClaudeCodeRunner
-from cli.event_mapper import cc_event_to_pet_state
-from cli.xterm_spawner import XtermSpawner
+from cli.cc_stream_reader import CCStreamReader
+from cli.event_mapper import cc_event_to_pet_state, phase_for
+from cli.question_detector import detect_question
+from cli.safe_tools import _DEFAULT_SAFE
+from cli.cc_dialog import CCDialog
+# dev-doc/20 §3.11: xterm-watcher mode deprecated; main path now uses
+# plain pipe (ClaudeCodeRunner + CCStreamReader + CCDialog).  Imports kept
+# (commented) for future re-activation if aemeath decides to delegate CC
+# back to a terminal-based UI.
+# from cli.xterm_spawner import XtermSpawner
 from cli import permission_dialog
+from cli.cc_question_dialog import ask_choice
 
-from utils.x11_title_watch import X11TitleWatcher, phase_from_title
+# from utils.x11_title_watch import X11TitleWatcher, phase_from_title
 from utils.errors import ERROR_FALLBACK_PHRASE
 from utils.log import get_logger
 
@@ -61,15 +70,23 @@ class Orchestrator:
 
         # cli
         self.cc_runner: Optional[ClaudeCodeRunner] = None
+        self.cc_stream = None  # CCStreamReader, set in _start_cc
+        self.cc_dialog: Optional[CCDialog] = None
         self.cc_poll_timer: Optional[QTimer] = None
-        self.xterm_spawner: Optional[XtermSpawner] = None
 
-        # xterm title watcher (Option A): real usage requires CC started.
-        # xterm_xid resolved by XtermSpawner.spawn() which polls xdotool.
-        self.title_watcher: Optional[X11TitleWatcher] = None
+        # dev-doc/20 §3.11: xterm-spawner / title-watcher fields kept
+        # (commented, with deprecation note) for future re-activation.
+        # self.xterm_spawner: Optional[XtermSpawner] = None
+        # self.title_watcher: Optional[X11TitleWatcher] = None
 
-        # trigger
-        self.trigger: Optional[StateTrigger] = None
+        # dev-doc/20 §3.5: freeze the safe-tool whitelist at init time so
+        # question_detector doesn't hit settings.cc on every event.
+        self._safe_tool_set: set = _DEFAULT_SAFE | set(
+            self.settings.cc.safe_tools or []
+        )
+
+        # trigger (xterm-watcher mode; dev-doc/20 §3.11 deprecated)
+        # self.trigger: Optional[StateTrigger] = None
 
         # hover bubble
         self.bubble = HoverBubble(self.window, ["嗯哼~"])
@@ -318,14 +335,19 @@ class Orchestrator:
             self.window.set_state(new)
 
     def _start_cc(self):
-        """xterm-watcher mode (pivot 2026-07-04): aemeath does NOT own
-        claude's stdin/stdout.  Instead spawn an xterm with `claude` inside,
-        resolve its XID via xdotool, and let X11TitleWatcher drive pet
-        state from the xterm title.  The user interacts with CC directly
-        inside the xterm window.
+        """Plain-pipe mode (dev-doc/20 §3): aemeath owns claude's
+        stdin/stdout.  Spawns ClaudeCodeRunner (REPL), starts the
+        background CCStreamReader, and shows a CCDialog for user I/O.
 
-        Re-clicks while a session is alive kill the prior xterm and spawn
-        a fresh one (user toggle behaviour).
+        Diff vs old xterm-watcher mode:
+          - Spawns ClaudeCodeRunner (REPL via --input-format stream-json)
+            instead of XtermSpawner.
+          - Opens a CCDialog (in-app) instead of an xterm window.
+          - Drives state from stream-json events via _cc_poll instead of
+            title polling.
+
+        Re-click while running toggles: kill the old runner + dialog and
+        fire CC_DONE (consistent with xterm-watcher behaviour).
         """
         from PyQt6.QtWidgets import QMessageBox
 
@@ -343,107 +365,229 @@ class Orchestrator:
                                 f"安全区路径不存在: {zone.path}\n请先创建。")
             return
 
-        # Kill prior xterm if user clicks again (toggle behavior).
-        if self.xterm_spawner and self.xterm_spawner.is_running():
-            self.xterm_spawner.kill()
-            self.xterm_spawner = None
-            if self.cc_poll_timer:
-                self.cc_poll_timer.stop()
-                self.cc_poll_timer = None
+        # Toggle: re-clicking kills the prior session.
+        if self.cc_runner and self.cc_runner.is_running():
+            self._stop_cc()
+            if self.cc_dialog is not None:
+                self.cc_dialog.deleteLater()  # self-review #C
+                self.cc_dialog = None
             self._transition(EVENT.CC_DONE)
             return
 
+        # Plain pipe REPL mode (prompt="" so stdin stays open).
+        self.cc_runner = ClaudeCodeRunner(
+            safe_zone_path=Path(zone.path),
+            base_url=self.settings.chat_api.base_url,
+            api_key=self.settings.chat_api.api_key,
+            model=self.settings.chat_api.model,
+            prompt="",
+        )
         try:
-            self.xterm_spawner = XtermSpawner(cwd=Path(zone.path))
-            xid = self.xterm_spawner.spawn()
-        except RuntimeError as e:
-            QMessageBox.critical(self.window, "CC 任务", str(e))
-            _log.error(f"xterm spawn failed: {e}")
-            self.xterm_spawner = None
+            self.cc_runner.start()
+        except Exception as e:
+            QMessageBox.critical(self.window, "CC 任务", f"启动失败: {e}")
+            self.cc_runner = None
             return
 
-        _log.info(f"xterm spawned pid={self.xterm_spawner.pid} xid={xid}")
-        self.title_watcher = X11TitleWatcher(xterm_xid=xid, poll_ms=1000)
-        self.trigger = StateTrigger(
-            sm=self.sm,
-            primary=self._title_poll,
-            fallback=None,
-            window=self.window,
-        )
-        self.cc_poll_timer = QTimer()
-        self.cc_poll_timer.timeout.connect(lambda: self.trigger.tick())
-        self.cc_poll_timer.start(1000)
-        # Mark CC_START so state machine transitions:
-        # IDLE -> WAITING (waiting for user/CC to make progress)
-        # The xterm title will then push us to CLI_THINKING / CELEBRATE / ERROR.
-        self.sm.on_event(EVENT.CC_START)
-        self.window.set_state(self.sm.state)
+        self.cc_stream = CCStreamReader(self.cc_runner)
+        self.cc_stream.start()
 
-    def _cc_poll(self):
+        # User decision #13: send a short Chinese greeting as the first user
+        # message so claude REPL starts immediately (otherwise stdin stays
+        # blank and claude either hangs or sends a malformed prompt).
+        self.cc_runner.write("你好，请简短介绍一下你能做什么，然后等我下一步指令。")
+
+        self.cc_dialog = CCDialog(
+            runner=self.cc_runner,
+            on_close=self._on_cc_dialog_closed,
+            parent=self.window,
+        )
+        self.cc_dialog.show()
+
+        self._transition(EVENT.CC_START)
+        self._schedule_cc_poll()
+
+    def _schedule_cc_poll(self) -> None:
+        """Start (or restart) the 200ms poll loop for stream-json events."""
+        if self.cc_poll_timer is not None:
+            self.cc_poll_timer.stop()
+            self.cc_poll_timer = None
+        self.cc_poll_timer = QTimer(self.window)
+        self.cc_poll_timer.setInterval(200)
+        self.cc_poll_timer.timeout.connect(self._cc_poll)
+        self.cc_poll_timer.start()
+
+    def _cc_poll(self) -> None:
+        """Drain queued events; dispatch to dialog / questions / phase / SM.
+
+        Single-authority pattern (dev-doc/20 §3.9):
+          1. Forward raw event to CCDialog.handle_event (text + status only)
+          2. Detect structured questions → permission/choice modal
+          3. Phase → cli_screen_rotator + dialog status bar
+          4. State-machine transition (CC_DONE / CC_ERROR ends the run)
+        """
+        if not getattr(self, "cc_stream", None):
+            return
+        events = self.cc_stream.drain()
+        for raw in events:
+            # 1. Dialog text append.
+            if self.cc_dialog is not None:
+                self.cc_dialog.handle_event(raw)
+
+            # 2. Structured question (permission / multi-choice) — exclusive.
+            q = detect_question(raw, self._safe_tool_set)
+            if q is not None:
+                self._handle_question(q)
+                continue
+
+            # 3. Phase → screen + status bar.
+            phase = phase_for(raw)
+            if phase:
+                self.cli_screen_rotator.notify_phase(phase)
+                if self.cc_dialog is not None:
+                    self.cc_dialog.set_status_phase(phase)
+
+            # 4. State-machine transition.
+            data = raw.get("data") or {}
+            evt = cc_event_to_pet_state(data)
+            if evt in (EVENT.CC_DONE, EVENT.CC_ERROR):
+                self._stop_cc()
+                self._transition(evt)
+                return
+            elif evt is not None:
+                self._transition(evt)
+
+    def _handle_question(self, q: dict) -> None:
+        """Drive the appropriate modal for a question event.
+
+        permission + auto_allow → write 'Y' directly (safe tool, no prompt).
+        permission + manual → QMessageBox Y/N → write 'Y' or 'N'.
+        choice → modal button dialog → write options_raw[idx].value.
+        """
+        if q["kind"] == "permission":
+            if q.get("auto_allow"):
+                self.cc_runner.write("Y\n")
+                return
+            if permission_dialog.ask(self.window, q["text"]):
+                self.cc_runner.write("Y\n")
+            else:
+                self.cc_runner.write("N\n")
+        elif q["kind"] == "choice":
+            opts = q.get("options") or []
+            opts_raw = q.get("options_raw") or []
+            idx = ask_choice(self.window, q["text"], opts)
+            if idx is None:
+                return
+            if 0 <= idx < len(opts_raw):
+                self.cc_runner.write(opts_raw[idx]["value"])
+            elif 0 <= idx < len(opts):
+                # Fallback when raw missing — write the display label.
+                self.cc_runner.write(opts[idx])
+
+    def _on_cc_dialog_closed(self) -> None:
+        """User closed the CCDialog — kill the CC subprocess + free widget.
+
+        self-review #C: explicit deleteLater() prevents dangling QDialog refs
+        that would log "already destroyed" on the next _start_cc.
+        """
+        if self.cc_dialog is not None:
+            self.cc_dialog.deleteLater()
+            self.cc_dialog = None
+        self._stop_cc()
+        self._transition(EVENT.CC_DONE)
+
+    def _stop_cc(self) -> None:
+        """Tear down runner + stream + poll timer; idempotent."""
+        if self.cc_poll_timer is not None:
+            self.cc_poll_timer.stop()
+            self.cc_poll_timer = None
+        stream = getattr(self, "cc_stream", None)
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                pass
+            stream.wait(1000)
+            self.cc_stream = None
+        if self.cc_runner is not None:
+            try:
+                self.cc_runner.stop()
+            except Exception:
+                pass
+            self.cc_runner = None
+
+    def _cc_poll_xterm_legacy(self):  # pragma: no cover — xterm path deprecated
+        """dev-doc/20 §3.11: xterm-watcher _cc_poll kept (renamed) for
+        future re-activation.  No longer called from _start_cc."""
+        # The original legacy body used `permission_dialog.ask` on
+        # permission_ask events.  Kept here verbatim in case we ever flip
+        # back to xterm-watcher mode.
         if not self.cc_runner or not getattr(self, "cc_stream", None):
             return None
         events = self.cc_stream.drain()
         for raw in events:
             data = raw.get("data") or {}
-            # Intercept permission_ask: show modal dialog, return None if denied
             if data.get("type") == "permission_ask":
-                desc = data.get("description") or data.get("text") or data.get("command") or "执行副作用操作"
+                desc = (data.get("description") or data.get("text")
+                        or data.get("command") or "执行副作用操作")
                 if not permission_dialog.ask(self.window, desc):
                     _log.debug("permission denied by user")
                     return None
-                # User approved: fall through to normal event processing
             ev = cc_event_to_pet_state(data)
             if ev:
                 return ev
         return None
 
-    def _stop_cc_polling(self):
-        """Stop the title-poll QTimer and detach the watcher.
+    # ---- dev-doc/20 §3.11: xterm-watcher legacy methods (deprecated).
+    # Kept for future re-activation if aemeath decides to delegate CC back
+    # to a terminal UI.  No longer called from _start_cc.
+    # def _stop_cc_polling(self):
+    #     """Stop the title-poll QTimer and detach the watcher.
+    #
+    #     Called when xterm dies OR CC reaches a terminal state
+    #     (CC_DONE / CC_ERROR).  Without this, the 1-second poll loop
+    #     keeps firing CC_DONE on every tick after the user has left CC
+    #     mode; each emit fires window.set_state(IDLE) → carousel reset
+    #     → idle1.gif + 嗯.wav replayed forever (Bug 5 / dev-doc/15).
+    #     """
+    #     if self.cc_poll_timer is not None:
+    #         self.cc_poll_timer.stop()
+    #         self.cc_poll_timer = None
+    #     self.title_watcher = None
 
-        Called when xterm dies OR CC reaches a terminal state
-        (CC_DONE / CC_ERROR).  Without this, the 1-second poll loop
-        keeps firing CC_DONE on every tick after the user has left CC
-        mode; each emit fires window.set_state(IDLE) → carousel reset
-        → idle1.gif + 嗯.wav replayed forever (Bug 5 / dev-doc/15).
-        """
-        if self.cc_poll_timer is not None:
-            self.cc_poll_timer.stop()
-            self.cc_poll_timer = None
-        self.title_watcher = None
-
-    def _title_poll(self):
-        if not self.title_watcher:
-            return None
-        # dev-doc/17 §2.3: current_state() also populates _last_title;
-        # call it first so notify_phase sees the fresh title.
-        s = self.title_watcher.current_state()
-        title_text = self.title_watcher.current_title()
-        if title_text:
-            phase = phase_from_title(title_text)
-            self.cli_screen_rotator.notify_phase(phase)
-        if s is not None:
-            evt = {
-                PetState.CLI_THINKING: EVENT.CC_THINKING,
-                PetState.CLI_CELEBRATE: EVENT.CC_DONE,
-                PetState.CLI_ERROR: EVENT.CC_ERROR,
-            }.get(s)
-            # Terminal CC events: stop polling — Bug 5.
-            if evt in (EVENT.CC_DONE, EVENT.CC_ERROR):
-                self._stop_cc_polling()
-            return evt
-        # Title unreadable OR no regex match.  If the xterm process is
-        # gone, the user closed it externally (e.g. xterm window's own
-        # close button, or Ctrl-D out of claude).  Treat that as a
-        # successful CC_DONE so the pet transitions back to IDLE rather
-        # than sitting at CLI_THINKING for 60s.  See dev-doc/12 §1.
-        # Bug 5 fix: stop polling here too, otherwise the CC_DONE
-        # event keeps firing every second forever (xterm is dead,
-        # is_running() keeps returning False, _title_poll keeps
-        # returning CC_DONE).
-        if self.xterm_spawner and not self.xterm_spawner.is_running():
-            self._stop_cc_polling()
-            return EVENT.CC_DONE
-        return None
+    # def _title_poll(self):
+    #     if not self.title_watcher:
+    #         return None
+    #     # dev-doc/17 §2.3: current_state() also populates _last_title;
+    #     # call it first so notify_phase sees the fresh title.
+    #     s = self.title_watcher.current_state()
+    #     title_text = self.title_watcher.current_title()
+    #     if title_text:
+    #         phase = phase_from_title(title_text)
+    #         self.cli_screen_rotator.notify_phase(phase)
+    #     if s is not None:
+    #         evt = {
+    #             PetState.CLI_THINKING: EVENT.CC_THINKING,
+    #             PetState.CLI_CELEBRATE: EVENT.CC_DONE,
+    #             PetState.CLI_ERROR: EVENT.CC_ERROR,
+    #         }.get(s)
+    #         # Terminal CC events: stop polling — Bug 5.
+    #         if evt in (EVENT.CC_DONE, EVENT.CC_ERROR):
+    #             self._stop_cc_polling()
+    #         return evt
+    #     # Title unreadable OR no regex match.  If the xterm process is
+    #     # gone, the user closed it externally (e.g. xterm window's own
+    #     # close button, or Ctrl-D out of claude).  Treat that as a
+    #     # successful CC_DONE so the pet transitions back to IDLE rather
+    #     # than sitting at CLI_THINKING for 60s.  See dev-doc/12 §1.
+    #     # Bug 5 fix: stop polling here too, otherwise the CC_DONE
+    #     # event keeps firing every second forever (xterm is dead,
+    #     # is_running() keeps returning False, _title_poll keeps
+    #     # returning CC_DONE).
+    #     if self.xterm_spawner and not self.xterm_spawner.is_running():
+    #         self._stop_cc_polling()
+    #         return EVENT.CC_DONE
+    #     return None
 
     def _install_hover_timer(self):
         t = QTimer(self.window)

@@ -80,22 +80,23 @@ def build_pet_menu(on_action, settings=None) -> QMenu:
         a = action_menu.addAction(PLAY_ACTION_LABELS[act])
         a.triggered.connect(lambda _=False, ac=act: on_action(f"play:{ac}"))
 
-    # dev-doc/17 §2.2: music picker is appended as a second section
-    # of the action submenu (after a separator).  Tracks are loaded
-    # lazily here so that test patches on MusicPlayer can take effect.
+    # dev-doc/20 §2: 🎵 选曲 is now a top-level peer of 🎬 动作
+    # (hover 右侧展开子菜单).  Previously it was a nested submenu of
+    # 🎬 动作 (dev-doc/17 §2.2); that placement was abandoned because
+    # music switching is a frequent operation that deserves top-level
+    # visibility.  Tracks are loaded lazily here so test patches on
+    # MusicPlayer can take effect.
     try:
         from pet.sound_manager import MusicPlayer
         tracks = MusicPlayer().tracks_available()
     except Exception:
         tracks = []
-    action_menu.addSeparator()
     music_sub = build_music_submenu(tracks, on_action)
     # dev-doc/18: setParent BEFORE addMenu so the child QMenu is
     # parented on the C++ side; otherwise Python GC can collect
-    # music_sub when this function returns, and the parent's action
-    # for the submenu silently disappears from action_menu.actions().
-    music_sub.setParent(action_menu)
-    action_menu.addMenu(music_sub)
+    # music_sub when this function returns.
+    music_sub.setParent(m)
+    m.addMenu(music_sub)
 
     m.addSeparator()
     for key in ("settings", "view_log"):

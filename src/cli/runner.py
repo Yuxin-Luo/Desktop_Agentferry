@@ -1,8 +1,15 @@
 """Claude Code runner. Spawns `claude` subprocess with stream-json output.
 
 Header comment:
-Based on makocode/server.js (MIT) and Anthropic Claude Code CLI docs. Modified
-for Aemeath (Linux+PyQt6) on 2026-07-03.
+Based on makocode/server.js (MIT, (c) 2026 liebaojun) and Anthropic Claude Code
+CLI docs. Modified for Aemeath (Linux+PyQt6).
+
+  Adapted from makocode/server.js (MIT, (c) 2026 liebaojun)
+    Original path: Reference/Code/makocode/server.js
+    Original lines: 936 (stream-json flags), 998 (stdin JSON shape)
+
+  License of this file (aemeath):
+    SPDX-License-Identifier: GPL-3.0-or-later
 """
 from __future__ import annotations
 import json
@@ -38,11 +45,51 @@ class ClaudeCodeRunner(CLIRunner):
         self.mode = "print" if self.prompt.strip() else "repl"
 
     def _build_cmd(self) -> list[str]:
-        cmd = [self.BIN, "--output-format", "stream-json",
-               "--verbose", "--permission-mode", "default"]
+        # dev-doc/20 §3.3: --input-format stream-json 让 stdin 也走 JSON 协议，
+        # 这样我们能用 makocode 同款 user message 格式回写权限答案。
+        cmd = [self.BIN,
+               "--output-format", "stream-json",
+               "--input-format", "stream-json",
+               "--verbose",
+               "--permission-mode", "default"]
         if self.mode == "print":
             cmd += ["--print", self.prompt]
         return cmd
+
+    def is_running(self) -> bool:
+        """True iff the subprocess is alive (poll() is None ⇒ still running).
+
+        Used by Orchestrator._start_cc for toggle-on-reclick: re-clicking CC
+        while a session is alive kills the prior runner and starts a fresh one
+        (see dev-doc/20 §3.9).
+        """
+        return self.proc is not None and self.proc.poll() is None
+
+    def write(self, text: str) -> None:
+        """Send a user message via stdin in stream-json format (makocode
+        pattern, server.js line 998-1003).
+
+        Message shape (must match makocode):
+            {"type": "user", "message": {"role": "user", "content": "<text>"}}
+
+        Newline-terminated.  swallow BrokenPipeError / OSError so callers
+        don't have to special-case "CC died mid-write".
+        """
+        if not self.proc or self.proc.stdin is None:
+            return
+        msg = {"type": "user",
+               "message": {"role": "user", "content": text}}
+        line = json.dumps(msg, ensure_ascii=False) + "\n"
+        try:
+            self.proc.stdin.write(line)
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError) as e:
+            # BrokenPipeError is OSError subclass — explicit branch kept for
+            # log clarity (CC subprocess died between drain and write).
+            import logging
+            logging.getLogger("cli.runner").warning(
+                "write() after stdin closed: %s", e
+            )
 
     def start(self) -> None:
         env = os.environ.copy()

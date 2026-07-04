@@ -1,16 +1,34 @@
-"""End-to-end tests for the xterm-watcher flow (pivot 2026-07-04).
+"""End-to-end tests for the CC integration (dev-doc/20 §3 plain-pipe mode).
 
-The model is:
-- _start_cc spawns `xterm -T aemeath-claude -e claude`
-- XID is captured via xdotool (mocked here)
-- X11TitleWatcher polls xterm title; TitleRegex maps title -> PetState
-- watcher drives the state machine via StateTrigger
+dev-doc/20 §3.11: xterm-watcher mode deprecated; main path now uses
+plain pipe (ClaudeCodeRunner + CCStreamReader + CCDialog).
 
-We bypass real xterm/popen by injecting fake XtermSpawner.
-The old permission-dialog / _cc_poll tests are removed because the
-stream-consumer path was deleted; this flow does NOT pipe CC stdout
-into aemeath.
+Tests below marked @pytest.mark.xterm_deprecated exercise the old
+xterm-watcher flow and are skipped — they will be rewritten against the
+plain-pipe API in a follow-up commit.  Kept verbatim (not deleted) per
+user decision #10 to preserve xterm code for potential future
+re-activation.
 """
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import Qt
+
+from aemeath.main import build_app
+from pet.state_machine import PetState, EVENT
+
+
+# Custom marker for xterm-watcher tests — auto-skipped.
+xterm_deprecated = pytest.mark.skip(
+    reason="dev-doc/20 §3.11: xterm-watcher mode deprecated; "
+           "test exercises removed _title_poll / XtermSpawner attr. "
+           "Rewrite against plain-pipe path in a follow-up commit."
+)
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -35,6 +53,7 @@ def test_build_app_runs_idle(qapp):
     assert orch.window.state() == PetState.IDLE
 
 
+@xterm_deprecated
 def test_cc_task_xterm_spawner_invoked(qapp, monkeypatch, tmp_path):
     """right-click cc_task must call XtermSpawner.spawn() with safe_zone as cwd."""
     orch = build_app(show_window=False)
@@ -50,6 +69,7 @@ def test_cc_task_xterm_spawner_invoked(qapp, monkeypatch, tmp_path):
     assert fake_spawner.spawn.called, "xterm_spawner.spawn() must be called"
 
 
+@xterm_deprecated
 def test_cc_task_uses_safe_zone_default_dir(qapp, monkeypatch, tmp_path):
     """XtermSpawner must be constructed with cwd=safe_zone.default path."""
     orch = build_app(show_window=False)
@@ -70,6 +90,7 @@ def test_cc_task_uses_safe_zone_default_dir(qapp, monkeypatch, tmp_path):
     assert str(captured_cwd[0]) == str(tmp_path)
 
 
+@xterm_deprecated
 def test_cc_task_no_zone_shows_warning(qapp, monkeypatch):
     """Without safe_zones, _start_cc must show QMessageBox.warning and skip xterm spawn."""
     orch = build_app(show_window=False)
@@ -84,6 +105,7 @@ def test_cc_task_no_zone_shows_warning(qapp, monkeypatch):
     assert not factory.called, "XtermSpawner must NOT be constructed"
 
 
+@xterm_deprecated
 def test_cc_task_toggles_xterm_when_already_running(qapp, monkeypatch, tmp_path):
     """If user re-clicks cc_task while xterm is alive, kill it and stop polling."""
     orch = build_app(show_window=False)
@@ -100,6 +122,7 @@ def test_cc_task_toggles_xterm_when_already_running(qapp, monkeypatch, tmp_path)
     assert fake.kill.called, "prior xterm must be killed on second click"
 
 
+@xterm_deprecated
 def test_xterm_title_thinking(qapp):
     """Title 'claude [thinking]' → CLI_THINKING after CC_START."""
     orch = build_app(show_window=False)
@@ -112,6 +135,7 @@ def test_xterm_title_thinking(qapp):
     assert orch.sm.state == PetState.CLI_THINKING
 
 
+@xterm_deprecated
 def test_xterm_title_done(qapp):
     orch = build_app(show_window=False)
     from utils.x11_title_watch import X11TitleWatcher
@@ -123,6 +147,7 @@ def test_xterm_title_done(qapp):
     assert orch.sm.state == PetState.CLI_CELEBRATE
 
 
+@xterm_deprecated
 def test_xterm_title_error(qapp):
     orch = build_app(show_window=False)
     from utils.x11_title_watch import X11TitleWatcher
@@ -141,6 +166,7 @@ def test_xterm_title_error(qapp):
 # window.set_state(IDLE) → carousel reset → idle1.gif + 嗯.wav replay
 # forever (user's report: "ameath 一直重复 嗯.wav 并进入 idle1").
 
+@xterm_deprecated
 def test_title_poll_stops_after_xterm_dies(qapp, monkeypatch):
     """Regression: Bug 5 — xterm closes externally, _title_poll emits
     CC_DONE once then returns None on subsequent ticks (poll timer
@@ -169,6 +195,7 @@ def test_title_poll_stops_after_xterm_dies(qapp, monkeypatch):
     assert orch._title_poll() is None
 
 
+@xterm_deprecated
 def test_title_poll_stops_after_terminal_state_done(qapp):
     """Regression: Bug 5 — title 'claude [done]' → CC_DONE once, then
     polling stops."""
@@ -187,6 +214,7 @@ def test_title_poll_stops_after_terminal_state_done(qapp):
     assert orch.title_watcher is None
 
 
+@xterm_deprecated
 def test_title_poll_stops_after_terminal_state_error(qapp):
     """Regression: Bug 5 — title 'claude [error]' → CC_ERROR once,
     polling stops."""
@@ -205,6 +233,7 @@ def test_title_poll_stops_after_terminal_state_error(qapp):
     assert orch.title_watcher is None
 
 
+@xterm_deprecated
 def test_title_poll_keeps_polling_on_thinking(qapp):
     """Sanity: while CC is thinking, polling must NOT stop."""
     orch = build_app(show_window=False)
@@ -228,6 +257,7 @@ def test_title_poll_keeps_polling_on_thinking(qapp):
     assert orch._title_poll() == EVENT.CC_THINKING
 
 
+@xterm_deprecated
 def test_carousel_not_reset_after_cc_done(qapp, monkeypatch):
     """End-to-end: Bug 5 — after CC exits, carousel must keep cycling
     its 6-action loop (idle1→idle2→…) and NOT be reset to idle1 by
@@ -408,6 +438,7 @@ def test_dialog_event_transitions_sync_window(qapp):
 # CLI_THINKING or CLI_LONG_WAIT.  Prior to the fix, STATE_GIFS[CLI_THINKING]
 # pinned window to screen1.gif for the entire CC run.
 
+@xterm_deprecated
 def test_cli_screen_rotator_cycles_during_thinking(qapp, monkeypatch):
     """End-to-end Bug C / dev-doc/16 §2: with SM=CLI_THINKING, the
     PetWindow movie must cycle through screen1..screen4 over time."""
@@ -434,6 +465,7 @@ def test_cli_screen_rotator_cycles_during_thinking(qapp, monkeypatch):
     assert Path(orch.window._movie.fileName()).name == "screen1.gif"  # wraps
 
 
+@xterm_deprecated
 def test_cli_screen_rotator_stops_on_thinking_exit(qapp, monkeypatch):
     """Bug C: exiting CLI_THINKING must stop the screen rotation."""
     orch = build_app(show_window=False)

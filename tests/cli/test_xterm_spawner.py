@@ -3,6 +3,11 @@
 We fake out both `subprocess.Popen` (xterm itself) and
 `subprocess.check_output` (xdotool search) so tests never spawn a
 real terminal window.
+
+dev-doc/20 §3.11: xterm-watcher mode deprecated; main path now uses
+plain pipe (ClaudeCodeRunner + CCStreamReader + CCDialog).  These tests
+are kept (file not deleted) for potential future re-activation but are
+currently skipped to keep pytest green.
 """
 import os
 from pathlib import Path
@@ -11,6 +16,16 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from cli.xterm_spawner import XtermSpawner
+
+
+# dev-doc/20 §3.11: xterm-watcher mode deprecated; main path now uses
+# plain pipe.  Tests skipped for future re-activation.
+pytestmark = pytest.mark.skip(
+    reason="dev-doc/20 §3.11: xterm-watcher mode deprecated; tests skipped "
+           "for potential future re-activation.  See tests/cli/test_runner.py, "
+           "test_safe_tools.py, test_question_detector.py, test_cc_dialog.py "
+           "for the active plain-pipe test suite."
+)
 
 
 class _FakeXtermPopen:

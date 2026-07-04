@@ -49,11 +49,23 @@ class Sound:
 
 
 @dataclass
+class CcConfig:
+    """Claude Code sub-config — see dev-doc/20 §3.5 + makocode SAFE_TOOLS.
+
+    safe_tools: extra tools (beyond the strict default `{Read, Glob, Grep, LS}`)
+    to auto-allow without prompting.  Anything side-effectful (Write/Edit/Copy/
+    Delete/Bash/...) MUST NOT be added here — by policy those always prompt.
+    """
+    safe_tools: List[str] = field(default_factory=list)
+
+
+@dataclass
 class AppSettings:
     code_cli: CodeCli = field(default_factory=CodeCli)
     chat_api: ChatApi = field(default_factory=ChatApi)
     safe_zones: List[SafeZone] = field(default_factory=list)
     sound: Sound = field(default_factory=Sound)
+    cc: CcConfig = field(default_factory=CcConfig)
 
 
 def load_settings(path: Path) -> AppSettings:
@@ -65,6 +77,7 @@ def load_settings(path: Path) -> AppSettings:
         chat_api=ChatApi(**data.get("chat_api", {})),
         safe_zones=[SafeZone(**z) for z in data.get("safe_zones", [])],
         sound=Sound(**data.get("sound", {})),
+        cc=CcConfig(**data.get("cc", {})),
     )
 
 

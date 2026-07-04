@@ -1,25 +1,23 @@
-"""Regression test for Issue 1 (CC close stuck at CLI_THINKING):
+"""Regression test for Issue 1 (CC close stuck at CLI_THINKING).
 
-When the user closes xterm externally (window 'X' or Ctrl-D in claude),
-the xterm process dies but our xterm_spawner.is_running() returns False.
-The title watcher returns None (window is gone).  Without the fix, no
-event would be fired and the pet would stay at CLI_THINKING for 60s
-until the state timeout fires.  With the fix, _title_poll detects the
-dead xterm and returns EVENT.CC_DONE immediately, transitioning the
-pet to CLI_CELEBRATE → IDLE within ~5 seconds.
+dev-doc/20 §3.11: xterm-watcher mode deprecated; the entire file is
+skipped because all 3 tests exercise the removed _title_poll /
+xterm_spawner / title_watcher attributes.  These will be rewritten
+against the plain-pipe path in a follow-up commit (cc_process_dies
+equivalents).  Kept verbatim per user decision #10 to preserve xterm
+code for potential future re-activation.
 """
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from unittest.mock import MagicMock
-
 import pytest
-from PyQt6.QtWidgets import QApplication
 
-from aemeath.main import build_app
-from pet.state_machine import PetState, EVENT
-from pet.state_trigger import StateTrigger
-from utils.x11_title_watch import X11TitleWatcher
+
+pytestmark = pytest.mark.skip(
+    reason="dev-doc/20 §3.11: xterm-watcher mode deprecated; all tests "
+           "exercise removed _title_poll / xterm_spawner / title_watcher "
+           "attributes.  Rewrite against plain-pipe path in a follow-up."
+)
 
 
 @pytest.fixture
