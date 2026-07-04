@@ -40,6 +40,15 @@ class PetWindow(QMainWindow):
         self._movie = gif_for_state(s)
         self.label.setMovie(self._movie)
         self._movie.start()
+        # Resize label+window to the GIF's natural frame size so the pet
+        # uses exactly the right box for each state's art.  If the QMovie
+        # has no file bound (empty fallback), leave the current size alone.
+        if self._movie.fileName() and self._movie.frameCount() > 0:
+            self._movie.jumpToFrame(0)
+            sz = self._movie.frameRect().size()
+            if sz.isValid() and sz.width() > 0 and sz.height() > 0:
+                self.label.resize(sz)
+                self.resize(sz)
         self._state_changed_cb(s)
 
     def state(self) -> PetState:

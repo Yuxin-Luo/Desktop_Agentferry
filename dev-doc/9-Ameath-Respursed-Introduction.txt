@@ -1,0 +1,20 @@
+动作GIF位于：/home/ruo/Desktop/LYX/VibeCoding/Desktop_Agentferry/Reference/Code/ameath/gifs
+每个动作意义详解：
+ameath.gif： ameath带上墨镜随音乐不断点头（结合/home/ruo/Desktop/LYX/VibeCoding/Desktop_Agentferry/Reference/Code/ameath/sound/music 中音乐使用，可增加音乐播放功能）
+             或者在任何ameath自认为很酷的地方进行使用
+ameath.ico： ameath_content.png压缩后形成的图标  
+ameath_content.png：  ameath.gif静态化的图片
+drag.gif：  ameath不断扑动翅膀，一般被用于拖拽期间的动作（常搭配/home/ruo/Desktop/LYX/VibeCoding/Desktop_Agentferry/Reference/Code/ameath/sound/voice/嘿嘿.wav）
+idle1.gif： ameath叹气并左顾右盼，常用于无奈表情（常搭配/home/ruo/Desktop/LYX/VibeCoding/Desktop_Agentferry/Reference/Code/ameath/sound/voice/嗯.wav）         
+idle2.gif： ameath睁着大眼睛看着你。（常搭配/home/ruo/Desktop/LYX/VibeCoding/Desktop_Agentferry/Reference/Code/ameath/sound/voice/看这里.wav）
+idle3.gif： ameath开心的举起右手跳来跳去
+idle4.gif： ameath不断举起双手欢呼
+move.gif： ameath自己飞行时的动作，一般用于用户长时间不与ameath互动后ameath自己到处移动玩。
+
+screen1.gif：ameath眨眨眼，不断挥动小拳头跃跃欲试
+screen2.gif：ameath不断按动按钮
+screen3.gif：ameath非常疑惑不解
+screen4.gif：ameath嚎啕大哭 
+
+
+PS：前八个动作为平时正常在桌面时可以做的动作，screen1-screen4为打开终端后ameath切换状态实时反应claude运行情况

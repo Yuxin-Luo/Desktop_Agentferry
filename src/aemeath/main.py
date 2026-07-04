@@ -20,6 +20,7 @@ from llm.anthropic_client import make_client
 
 from cli.runner import ClaudeCodeRunner
 from cli.event_mapper import cc_event_to_pet_state
+from cli.xterm_spawner import XtermSpawner
 from cli import permission_dialog
 
 from utils.x11_title_watch import X11TitleWatcher
@@ -57,9 +58,10 @@ class Orchestrator:
         # cli
         self.cc_runner: Optional[ClaudeCodeRunner] = None
         self.cc_poll_timer: Optional[QTimer] = None
+        self.xterm_spawner: Optional[XtermSpawner] = None
 
         # xterm title watcher (Option A): real usage requires CC started.
-        # TODO: resolve xterm XID via xdotool search --pid $CC_PID after CC spawn.
+        # xterm_xid resolved by XtermSpawner.spawn() which polls xdotool.
         self.title_watcher: Optional[X11TitleWatcher] = None
 
         # trigger
@@ -204,66 +206,66 @@ class Orchestrator:
             self.sm.on_event(m)
 
     def _start_cc(self):
-        from cli.cc_stream_reader import CCStreamReader
-        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+        """xterm-watcher mode (pivot 2026-07-04): aemeath does NOT own
+        claude's stdin/stdout.  Instead spawn an xterm with `claude` inside,
+        resolve its XID via xdotool, and let X11TitleWatcher drive pet
+        state from the xterm title.  The user interacts with CC directly
+        inside the xterm window.
+
+        Re-clicks while a session is alive kill the prior xterm and spawn
+        a fresh one (user toggle behaviour).
+        """
+        from PyQt6.QtWidgets import QMessageBox
 
         zone = next((z for z in self.settings.safe_zones if z.default), None) or (
             self.settings.safe_zones[0] if self.settings.safe_zones else None
         )
         if not zone:
+            QMessageBox.warning(
+                self.window, "CC 任务",
+                "未配置安全区。请先在右键菜单'📁 安全区设置'中添加。",
+            )
+            return
+        if not Path(zone.path).exists():
             QMessageBox.warning(self.window, "CC 任务",
-                                "未配置安全区。请先在右键菜单'📁 安全区设置'中添加。")
+                                f"安全区路径不存在: {zone.path}\n请先创建。")
             return
 
-        # Prompt user for the actual task.  Without a prompt the CC CLI starts
-        # in REPL mode and never produces any further events → pet state
-        # hangs in CLI_THINKING forever.
-        prompt, ok = QInputDialog.getMultiLineText(
-            self.window,
-            "Claude Code 任务",
-            "请输入要 CC 完成的任务（中文/英文均可，留空取消）:",
-        )
-        if not ok or not prompt.strip():
-            _log.debug("cc task cancelled by user")
+        # Kill prior xterm if user clicks again (toggle behavior).
+        if self.xterm_spawner and self.xterm_spawner.is_running():
+            self.xterm_spawner.kill()
+            self.xterm_spawner = None
+            if self.cc_poll_timer:
+                self.cc_poll_timer.stop()
+                self.cc_poll_timer = None
+            self.sm.on_event(EVENT.CC_DONE)
             return
 
         try:
-            self.cc_runner = ClaudeCodeRunner(
-                safe_zone_path=Path(zone.path),
-                base_url=self.settings.code_cli.base_url,
-                api_key=self.settings.code_cli.api_key,
-                model=self.settings.code_cli.model,
-                prompt=prompt.strip(),
-            )
-            self.cc_runner.start()
-        except FileNotFoundError:
-            QMessageBox.critical(
-                self.window, "CC 任务",
-                "找不到 `claude` 可执行文件。\n请确认已安装 Claude Code CLI（npm i -g @anthropic-ai/claude-code）并加入 PATH。"
-            )
-            _log.error("claude binary not found in PATH")
-            return
-        except Exception as e:
-            QMessageBox.critical(self.window, "CC 任务", f"启动失败: {e}")
-            _log.exception("CC start failed")
+            self.xterm_spawner = XtermSpawner(cwd=Path(zone.path))
+            xid = self.xterm_spawner.spawn()
+        except RuntimeError as e:
+            QMessageBox.critical(self.window, "CC 任务", str(e))
+            _log.error(f"xterm spawn failed: {e}")
+            self.xterm_spawner = None
             return
 
-        # Background QThread reads stdout off the Qt main thread.
-        self.cc_stream = CCStreamReader(self.cc_runner)
-        self.cc_stream.start()
-        self.window.set_state(PetState.IDLE)
-        self.sm.on_event(EVENT.CC_START)
-        # Option A: xterm_xid=0 placeholder; future upgrade via xdotool search --pid $CC_PID
-        self.title_watcher = X11TitleWatcher(xterm_xid=0)
+        _log.info(f"xterm spawned pid={self.xterm_spawner.pid} xid={xid}")
+        self.title_watcher = X11TitleWatcher(xterm_xid=xid, poll_ms=1000)
         self.trigger = StateTrigger(
             sm=self.sm,
-            primary=self._cc_poll,
-            fallback=self._title_poll,
+            primary=self._title_poll,
+            fallback=None,
             window=self.window,
         )
         self.cc_poll_timer = QTimer()
         self.cc_poll_timer.timeout.connect(lambda: self.trigger.tick())
-        self.cc_poll_timer.start(500)
+        self.cc_poll_timer.start(1000)
+        # Mark CC_START so state machine transitions:
+        # IDLE -> WAITING (waiting for user/CC to make progress)
+        # The xterm title will then push us to CLI_THINKING / CELEBRATE / ERROR.
+        self.sm.on_event(EVENT.CC_START)
+        self.window.set_state(self.sm.state)
 
     def _cc_poll(self):
         if not self.cc_runner or not getattr(self, "cc_stream", None):
