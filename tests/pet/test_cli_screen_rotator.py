@@ -1,19 +1,17 @@
-"""CliScreenRotator unit tests (Bug C / dev-doc/16 §2)."""
+"""CliScreenRotator unit tests (dev-doc/17 §2.3).
+
+Content-driven screen swap — no QTimer.  Tests centre on `notify_phase`
+and the `on_state_changed` entry behaviour.
+"""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pathlib import Path
 
-from PyQt6.QtWidgets import QApplication
 import pytest
 
 from pet.cli_screen_rotator import CliScreenRotator
 from pet.state_machine import PetState
-
-
-@pytest.fixture
-def app():
-    return QApplication.instance() or QApplication([])
 
 
 @pytest.fixture
@@ -22,63 +20,84 @@ def rotator():
     r = CliScreenRotator(
         current_state_provider=lambda: PetState.IDLE,  # patched per-test
         swap_cb=lambda n: swaps.append(n),
-        interval_s=1,           # fast for tests
     )
     r._swaps = swaps
     return r
 
 
-def test_on_thinking_starts_immediate_screen1(rotator):
-    rotator._state = lambda: PetState.CLI_THINKING
-    rotator.on_state_changed(PetState.CLI_THINKING)
-    assert rotator._swaps == ["screen1.gif"], "must swap to screen1 immediately"
+def test_notify_phase_thinking_swaps_to_screen2(rotator):
+    rotator.notify_phase("thinking")
+    assert rotator._swaps == ["screen2.gif"]
+    assert rotator.current_screen == "screen2.gif"
+
+
+def test_notify_phase_asking_swaps_to_screen3(rotator):
+    rotator.notify_phase("asking")
+    assert rotator._swaps == ["screen3.gif"]
+    assert rotator.current_screen == "screen3.gif"
+
+
+def test_notify_phase_error_swaps_to_screen4(rotator):
+    rotator.notify_phase("error")
+    assert rotator._swaps == ["screen4.gif"]
+    assert rotator.current_screen == "screen4.gif"
+
+
+def test_notify_phase_none_swaps_to_default_screen1(rotator):
+    # First set a different screen, then call with None → should swap to screen1.
+    rotator.notify_phase("thinking")  # sets screen2
+    rotator._swaps.clear()
+    rotator.notify_phase(None)  # None → default → screen1
+    assert rotator._swaps == ["screen1.gif"]
     assert rotator.current_screen == "screen1.gif"
 
 
-def test_tick_advances_screen(rotator):
-    rotator._state = lambda: PetState.CLI_THINKING
-    rotator.on_state_changed(PetState.CLI_THINKING)
-    # Initial = screen1 (from on_state_changed), then ticks advance.
+def test_notify_phase_idle_none_shows_screen1(rotator):
+    rotator.notify_phase("thinking")
+    rotator._swaps.clear()
+    rotator.notify_phase(None)  # e.g. xterm closed, no match
     assert rotator._swaps == ["screen1.gif"]
-    rotator._on_tick()
-    assert Path(rotator._swaps[-1]).name == "screen2.gif"
-    rotator._on_tick()
-    assert Path(rotator._swaps[-1]).name == "screen3.gif"
-    rotator._on_tick()
-    assert Path(rotator._swaps[-1]).name == "screen4.gif"
-    rotator._on_tick()
-    assert Path(rotator._swaps[-1]).name == "screen1.gif"  # wraps
 
 
-def test_left_thinking_stops_rotation(app, rotator):
+def test_notify_phase_same_screen_no_op(rotator):
+    rotator.notify_phase("thinking")
+    rotator._swaps.clear()
+    rotator.notify_phase("thinking")  # same phase, no change
+    assert rotator._swaps == []
+
+
+def test_on_state_changed_thinking_shows_screen1(rotator):
+    """Entering CLI_THINKING → immediate screen1 (entry/default)."""
     rotator._state = lambda: PetState.CLI_THINKING
     rotator.on_state_changed(PetState.CLI_THINKING)
-    assert rotator._timer.isActive()
-    rotator.on_state_changed(PetState.IDLE)
-    assert not rotator._timer.isActive(), "rotation must stop on non-think state"
+    assert rotator._swaps == ["screen1.gif"]
+    assert rotator.current_screen == "screen1.gif"
 
 
-def test_long_wait_keeps_rotation(app, rotator):
-    rotator._state = lambda: PetState.CLI_THINKING
-    rotator.on_state_changed(PetState.CLI_THINKING)
-    # Don't reset _index on entering LONG_WAIT — keeps continuity.
+def test_on_state_changed_long_wait_shows_screen1(rotator):
     rotator._state = lambda: PetState.CLI_LONG_WAIT
     rotator.on_state_changed(PetState.CLI_LONG_WAIT)
-    assert rotator._timer.isActive(), "LONG_WAIT must keep rotation active"
-    # And subsequent tick still advances
-    before = len(rotator._swaps)
-    rotator._on_tick()
-    assert len(rotator._swaps) == before + 1
+    assert rotator._swaps == ["screen1.gif"]
 
 
-def test_tick_after_state_exit_stops_and_does_not_swap(app, rotator):
-    """A late QTimer fire (after SM transitioned out) must NOT swap,
-    and must stop the timer."""
-    rotator._state = lambda: PetState.CLI_THINKING
-    rotator.on_state_changed(PetState.CLI_THINKING)
-    n_calls = len(rotator._swaps)
-    # Now SM has moved on; tick should be a no-op.
-    rotator._state = lambda: PetState.IDLE
-    rotator._on_tick()
-    assert len(rotator._swaps) == n_calls, "no swap allowed after SM exit"
-    assert not rotator._timer.isActive()
+def test_on_state_changed_idle_does_not_swap(rotator):
+    rotator._swaps.clear()
+    rotator.on_state_changed(PetState.IDLE)
+    # IDLE is handled by the state machine / idle rotator; no CLI screen swap.
+    assert rotator._swaps == []
+
+
+def test_phase_map_can_be_overridden(rotator):
+    """screen_for_phase ctor param merges into default map."""
+    custom_rotator = CliScreenRotator(
+        current_state_provider=lambda: PetState.IDLE,
+        swap_cb=lambda n: None,
+        screen_for_phase={"thinking": "screen3.gif"},
+    )
+    assert custom_rotator._phase_to_screen["thinking"] == "screen3.gif"
+    assert custom_rotator._phase_to_screen["error"] == "screen4.gif"  # default
+
+
+def test_stop_is_noop(rotator):
+    """stop() must not raise — no QTimer to stop."""
+    rotator.stop()  # must not raise

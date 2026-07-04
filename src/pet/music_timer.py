@@ -16,6 +16,11 @@ from PyQt6.QtCore import QTimer
 from .state_machine import PetState
 
 
+# Hard limits per dev-doc/17 §2.1 (2026-07-04)
+_MUSIC_INT_MIN_MIN = 1
+_MUSIC_INT_MAX_MIN = 3000
+
+
 class MusicTimer:
     def __init__(self, current_state_provider: Callable[[], PetState],
                  play_cb: Callable[[], None],
@@ -24,7 +29,7 @@ class MusicTimer:
         self._state = current_state_provider
         self._play = play_cb
         self._on_ameath = on_ameath_cb
-        self._interval_min = max(1, int(interval_min))
+        self._interval_min = max(_MUSIC_INT_MIN_MIN, min(_MUSIC_INT_MAX_MIN, int(interval_min)))
         self._timer = QTimer()
         self._timer.setSingleShot(True)
         self._timer.setInterval(self._interval_min * 60 * 1000)
@@ -36,9 +41,9 @@ class MusicTimer:
 
     @interval_min.setter
     def interval_min(self, v: int) -> None:
-        """Live-update the interval.  Restarts the timer if it was
-        running so the new countdown starts from "now"."""
-        self._interval_min = max(1, int(v))
+        """Live-update the interval (clamped to [1, 3000]).  Restarts the
+        timer if it was running so the new countdown starts from "now"."""
+        self._interval_min = max(_MUSIC_INT_MIN_MIN, min(_MUSIC_INT_MAX_MIN, int(v)))
         self._timer.setInterval(self._interval_min * 60 * 1000)
         if self._timer.isActive():
             self._timer.start()

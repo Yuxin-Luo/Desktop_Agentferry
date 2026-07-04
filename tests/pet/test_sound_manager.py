@@ -144,6 +144,64 @@ def test_music_player_avoids_immediate_repeat(monkeypatch):
     assert len(captured) == 3
 
 
+def test_play_specific_uses_given_path(monkeypatch):
+    """dev-doc/17 §2.2: play_specific must play the exact path given."""
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
+    captured = []
+    mp._play = lambda p: captured.append(p)
+    tracks = mp.tracks_available()
+    if not tracks:
+        pytest.skip("need at least one track")
+    chosen = tracks[0]
+    result = mp.play_specific(chosen)
+    assert result == chosen
+    assert captured == [chosen]
+
+
+def test_play_specific_resets_finished_latch(monkeypatch):
+    """dev-doc/17 §2.2: play_specific resets was_playing/exhausted
+    so the natural-end cb fires correctly (same as play_random_now)."""
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
+    fired = []
+    mp.set_on_finished_cb(lambda: fired.append(1))
+    tracks = mp.tracks_available()
+    if not tracks:
+        pytest.skip("need at least one track")
+    # Play and exhaust naturally.
+    mp.play_specific(tracks[0])
+    mp._on_player_state_changed(mp._PLAYBACK_PLAYING)
+    mp._on_player_state_changed(mp._PLAYBACK_STOPPED)
+    assert fired == [1]
+    # Second play: exhausted was reset by play_specific.
+    fired.clear()
+    mp.play_specific(tracks[0])
+    mp._on_player_state_changed(mp._PLAYBACK_PLAYING)
+    mp._on_player_state_changed(mp._PLAYBACK_STOPPED)
+    assert fired == [1], "exhausted must be reset by play_specific"
+
+
+def test_play_specific_unknown_path_returns_none(monkeypatch):
+    """Giving a path not in _tracks is a no-op."""
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
+    captured = []
+    mp._play = lambda p: captured.append(p)
+    from pathlib import Path
+    result = mp.play_specific(Path("/nonexistent/track.mp3"))
+    assert result is None
+    assert captured == []
+
+
+def test_play_specific_disabled_returns_none(monkeypatch):
+    """Disabled player must not play."""
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
+    mp.set_enabled(False)
+    tracks = mp.tracks_available()
+    if not tracks:
+        pytest.skip("need at least one track")
+    result = mp.play_specific(tracks[0])
+    assert result is None
+
+
 # ---- SoundManager facade ---------------------------------------------------
 
 def test_sound_manager_init_no_assets(tmp_path):

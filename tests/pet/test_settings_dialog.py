@@ -28,11 +28,16 @@ def test_idle_rotator_interval_s_setter_updates_timer(app):
     rotator.stop()
 
 
-def test_idle_rotator_setter_floors_to_1(app):
+def test_idle_rotator_setter_clamps_to_range(app):
+    """dev-doc/17 §2.1: interval_s must clamp to [5, 1800]."""
     rotator = IdleRotator(current_state_provider=lambda: PetState.IDLE,
                           set_variant_cb=lambda i: None, interval_s=15)
     rotator.interval_s = 0
-    assert rotator.interval_s == 1  # floor
+    assert rotator.interval_s == 5   # floor: 5
+    rotator.interval_s = 9999
+    assert rotator.interval_s == 1800  # cap: 1800
+    rotator.interval_s = 100
+    assert rotator.interval_s == 100   # unchanged when in-range
     rotator.stop()
 
 
@@ -47,24 +52,29 @@ def test_music_timer_interval_min_setter_updates_timer(app):
     timer.stop()
 
 
-def test_music_timer_setter_floors_to_1(app):
+def test_music_timer_setter_clamps_to_range(app):
+    """dev-doc/17 §2.1: interval_min must clamp to [1, 3000]."""
     timer = MusicTimer(current_state_provider=lambda: PetState.IDLE,
                        play_cb=lambda: None, interval_min=5)
     timer.interval_min = 0
-    assert timer.interval_min == 1
+    assert timer.interval_min == 1    # floor: 1
+    timer.interval_min = 9999
+    assert timer.interval_min == 3000  # cap: 3000
+    timer.interval_min = 10
+    assert timer.interval_min == 10    # unchanged when in-range
     timer.stop()
 
 
 def test_settings_dialog_constants_in_supported_range():
-    """User-specified floor 15s, cap 180s for idle rotation."""
+    """dev-doc/17 §2.1: idle 5-1800s, music 1-3000min."""
     from pet.settings_dialog import (
         IDLE_ROT_MIN_S, IDLE_ROT_MAX_S,
         MUSIC_INT_MIN_MIN, MUSIC_INT_MAX_MIN,
     )
-    assert IDLE_ROT_MIN_S == 15
-    assert IDLE_ROT_MAX_S == 180
+    assert IDLE_ROT_MIN_S == 5
+    assert IDLE_ROT_MAX_S == 1800
     assert MUSIC_INT_MIN_MIN == 1
-    assert MUSIC_INT_MAX_MIN == 30
+    assert MUSIC_INT_MAX_MIN == 3000
 
 
 def test_sound_class_is_module_level_importable():

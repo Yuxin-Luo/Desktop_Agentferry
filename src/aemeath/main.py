@@ -27,7 +27,7 @@ from cli.event_mapper import cc_event_to_pet_state
 from cli.xterm_spawner import XtermSpawner
 from cli import permission_dialog
 
-from utils.x11_title_watch import X11TitleWatcher
+from utils.x11_title_watch import X11TitleWatcher, phase_from_title
 from utils.errors import ERROR_FALLBACK_PHRASE
 from utils.log import get_logger
 
@@ -103,11 +103,11 @@ class Orchestrator:
         )
         # Bug A / dev-doc/16 §3.4: natural-finish callback.
         self.sound.music.set_on_finished_cb(self._on_music_track_finished)
-        # Bug C / dev-doc/16 §2: cycle screen1..screen4 during CC runs.
+        # Bug C / dev-doc/16 §2 (content-driven rewrite dev-doc/17 §2.3):
+        # cycle screen1..screen4 during CC runs, driven by xterm title content.
         self.cli_screen_rotator = CliScreenRotator(
             current_state_provider=lambda: self.sm.state,
             swap_cb=self._swap_cli_screen,
-            interval_s=8,
         )
         self._wrap_drag_with_voice()
         # Bug D / dev-doc/16 §3.6: pet click/drag must also unlock music.
@@ -148,8 +148,9 @@ class Orchestrator:
             from config.settings import save_settings
             save_settings(self.settings, self.settings_path)
             _log.info(f"voice muted={not new_state}")
-        elif key == "toggle_music":
-            self._toggle_music()
+        elif key.startswith("play_music:"):
+            filename = key[len("play_music:"):]
+            self._play_specific_music(filename)
         elif key == "settings":
             self._open_settings_dialog()
         elif key.startswith("play:"):
@@ -413,7 +414,13 @@ class Orchestrator:
     def _title_poll(self):
         if not self.title_watcher:
             return None
+        # dev-doc/17 §2.3: current_state() also populates _last_title;
+        # call it first so notify_phase sees the fresh title.
         s = self.title_watcher.current_state()
+        title_text = self.title_watcher.current_title()
+        if title_text:
+            phase = phase_from_title(title_text)
+            self.cli_screen_rotator.notify_phase(phase)
         if s is not None:
             evt = {
                 PetState.CLI_THINKING: EVENT.CC_THINKING,
@@ -561,24 +568,27 @@ class Orchestrator:
             self._lock_music()
             self.sound.play_music_now()
 
-    def _toggle_music(self) -> None:
-        """Right-click '🎵 播放音乐' (Bug D / dev-doc/16 §3.7).
+    def _play_specific_music(self, filename: str) -> None:
+        """dev-doc/17 §2.2: play a specific track by filename.
 
-        Lock active → unlock + stop.  Lock inactive → lock + play.
-        Re-arms the finished callback so a later natural-end cleanly
-        unlocks too."""
-        if self._music_lock_active:
-            self._unlock_music(stop_player=True)
-        else:
-            if not self.sound.music.enabled:
-                from PyQt6.QtWidgets import QMessageBox
-                QMessageBox.information(
-                    self.window, "🎵 音乐",
-                    "请先在'⚙ 设置'里启用音乐，或点击'🔊 静音'切换。",
-                )
-                return
-            self._lock_music()
-            self.sound.play_music_now()
+        1. Find matching path in tracks_available().
+        2. Lock (Bug A path — same as _on_music_timer_fire).
+        3. Play via MusicPlayer.play_specific().
+        """
+        if not self.sound.music.enabled:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.information(
+                self.window, "🎵 音乐",
+                "请先在'⚙ 设置'里启用音乐。",
+            )
+            return
+        tracks = self.sound.music.tracks_available()
+        path = next((p for p in tracks if p.name == filename), None)
+        if path is None:
+            _log.warning(f"play_specific_music: no such track {filename!r}")
+            return
+        self._lock_music()
+        self.sound.music.play_specific(path)
 
     def _wrap_mouse_for_music_unlock(self) -> None:
         """Bug D / dev-doc/16 §3.6: a left-click on the pet (press)

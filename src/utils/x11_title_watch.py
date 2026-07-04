@@ -18,6 +18,38 @@ def title_to_state(title: str) -> Optional[PetState]:
     return None
 
 
+# dev-doc/17 §2.3: content-driven CC screen phase detection.
+# Priority: error > asking > thinking > None
+_ERROR_PATTERNS = re.compile(
+    r"\berror\b|traceback|Exception|失败|错误|不行|failed|✗",
+    re.I
+)
+_ASKING_PATTERNS = re.compile(
+    r"\?$|\bChoose\b|\bAllow\?\b|\bDo you want\b|\bY/n\b|"
+    r"\bYes/No\b|请选择|是否",
+    re.I
+)
+_THINKING_PATTERNS = re.compile(
+    r"\bthinking\b|\bworking\b|\bRunning\b|\bReading\b|\bWriting\b|\.\.\.|wait",
+    re.I
+)
+
+
+def phase_from_title(title: str) -> Optional[str]:
+    """Map an xterm title string to a CC screen phase.
+
+    Returns: "thinking" | "asking" | "error" | None
+    Priority (first match wins): error > asking > thinking > None
+    """
+    if _ERROR_PATTERNS.search(title):
+        return "error"
+    if _ASKING_PATTERNS.search(title):
+        return "asking"
+    if _THINKING_PATTERNS.search(title):
+        return "thinking"
+    return None
+
+
 class X11TitleWatcher:
     """Read xterm title and map via regex.
 
@@ -30,6 +62,7 @@ class X11TitleWatcher:
         self.poll_ms = poll_ms
         self._reader = reader or self._default_reader
         self._last_state: Optional[PetState] = None
+        self._last_title: Optional[str] = None
 
     def _default_reader(self) -> Optional[str]:
         """Use python-xlib to read _NET_WM_NAME / WM_NAME. Fail silently."""
@@ -52,10 +85,15 @@ class X11TitleWatcher:
         except Exception:
             return None
 
+    def current_title(self) -> Optional[str]:
+        """Return the most recently read title string (or None)."""
+        return self._last_title
+
     def current_state(self) -> Optional[PetState]:
         title = self._reader()
         if title is None:
             return None
+        self._last_title = title
         s = title_to_state(title)
         self._last_state = s
         return s

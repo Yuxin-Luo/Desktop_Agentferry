@@ -283,8 +283,20 @@ class MusicPlayer:
         # Prefer not to repeat the most recent track.
         pool = [t for t in self._tracks if t != self._last_track] or self._tracks
         chosen = random.choice(pool)
+        return self._play_and_reset(chosen)
+
+    def play_specific(self, path: Path) -> Optional[Path]:
+        """Play the given track path (must be in _tracks).  Reuses
+        _play_and_reset bookkeeping so natural-end cb fires correctly."""
+        if not self.enabled or not self._tracks:
+            return None
+        if path not in self._tracks:
+            return None
+        return self._play_and_reset(path)
+
+    def _play_and_reset(self, chosen: Path) -> Path:
+        """Shared body: set last_track, reset was_playing/exhausted, play."""
         self._last_track = chosen
-        # Reset per-play bookkeeping so the finished cb can fire.
         self._was_playing = False
         self._exhausted = False
         self._play(chosen)

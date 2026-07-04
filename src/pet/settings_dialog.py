@@ -21,10 +21,10 @@ from config.settings import AppSettings, Sound
 
 
 # Hard limits per user direction (2026-07-04):
-IDLE_ROT_MIN_S = 15
-IDLE_ROT_MAX_S = 180
+IDLE_ROT_MIN_S = 5
+IDLE_ROT_MAX_S = 1800
 MUSIC_INT_MIN_MIN = 1
-MUSIC_INT_MAX_MIN = 30
+MUSIC_INT_MAX_MIN = 3000
 
 
 def open_settings_dialog(

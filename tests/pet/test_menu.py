@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication, QMenu
 import pytest
 
-from pet.menu import build_pet_menu, PLAY_ACTION_LABELS
+from pet.menu import build_pet_menu, build_music_submenu, PLAY_ACTION_LABELS
 from config.settings import AppSettings
 
 
@@ -77,3 +77,86 @@ def test_mute_checked_reflects_settings(app):
             break
     assert mute is not None
     assert mute.isChecked()
+
+
+# ---- dev-doc/17 §2.2: music submenu -----------------------------------------
+
+def test_action_submenu_has_music_picker_entry(app):
+    """The '🎬 动作' submenu must contain a '🎵 选曲' entry."""
+    from unittest.mock import MagicMock
+    import pet.menu as menu_module
+    fake_sub = QMenu("🎵 选曲")
+    fake_sub.addAction("🎵 fake1")
+    original = menu_module.build_music_submenu
+    mock_fn = MagicMock(return_value=fake_sub)
+    menu_module.build_music_submenu = mock_fn
+    try:
+        m = build_pet_menu(on_action=lambda *a: None)
+    finally:
+        menu_module.build_music_submenu = original
+    # Verify build_music_submenu was called (meaning it was integrated).
+    assert mock_fn.called
+    # Walk to the music submenu.
+    action_menu = None
+    for a in m.actions():
+        if a.menu() is not None and "动作" in (a.text() or ""):
+            action_menu = a.menu()
+            break
+    assert action_menu is not None
+    music_sub = None
+    for child in action_menu.actions():
+        if child.menu() is not None and "选曲" in (child.text() or ""):
+            music_sub = child.menu()
+            break
+    assert music_sub is not None, "missing 🎵 选曲 submenu inside 动作"
+
+
+def test_music_submenu_triggers_play_music_key(app):
+    """Clicking a track in the music submenu must emit
+    'play_music:<filename>' on_action."""
+    from pathlib import Path
+    from unittest.mock import MagicMock
+    import pet.menu as menu_module
+    # Patch build_music_submenu to return a controlled submenu.
+    fake_tracks = [Path("fake1.mp3"), Path("fake2.mp3")]
+    fake_sub = menu_module.build_music_submenu(fake_tracks, lambda k: None)
+    original = menu_module.build_music_submenu
+    mock_fn = MagicMock(return_value=fake_sub)
+    menu_module.build_music_submenu = mock_fn
+    try:
+        m = build_pet_menu(on_action=lambda k: None)
+    finally:
+        menu_module.build_music_submenu = original
+    assert mock_fn.called
+    # Trigger the actions on the fake sub to verify the signal fires.
+    seen = []
+    fake_sub2 = menu_module.build_music_submenu(fake_tracks, seen.append)
+    for child in fake_sub2.actions():
+        if child.isEnabled():
+            child.trigger()
+    play_music_keys = [k for k in seen if k.startswith("play_music:")]
+    assert len(play_music_keys) == 2, f"expected 2 play_music keys, got {play_music_keys!r}"
+
+
+def test_music_submenu_truncates_at_15_tracks(app):
+    """With >15 tracks the menu must show only the first 15 (sorted)."""
+    from pathlib import Path
+    many_tracks = [Path(f"track{i:02d}.mp3") for i in range(20)]
+    import pet.sound_manager as sm_module
+    orig = sm_module.MusicPlayer.tracks_available
+    sm_module.MusicPlayer.tracks_available = lambda self: many_tracks
+    try:
+        sub = build_music_submenu(many_tracks, on_action=lambda k: None)
+    finally:
+        sm_module.MusicPlayer.tracks_available = orig
+    enabled_items = [a for a in sub.actions() if a.isEnabled()]
+    assert len(enabled_items) == 15
+
+
+def test_music_submenu_empty_shows_placeholder(app):
+    """When tracks_available() is empty the submenu contains '暂无' (disabled)."""
+    sub = build_music_submenu([], on_action=lambda k: None)
+    assert sub.title() == "🎵 选曲"
+    labels = [a.text() for a in sub.actions()]
+    assert "暂无" in labels
+    assert not any(a.isEnabled() for a in sub.actions())

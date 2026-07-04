@@ -22,6 +22,11 @@ from PyQt6.QtCore import QTimer
 from .state_machine import PetState
 
 
+# Hard limits per dev-doc/17 §2.1 (2026-07-04)
+_IDLE_ROT_MIN_S = 5
+_IDLE_ROT_MAX_S = 1800
+
+
 # ActionCarousel uses index 0..5 — wraps around the ACTIONS list.
 # All 6 entries map directly onto ACTION_FILES in animation_player.
 ACTIONS = ["idle1", "idle2", "idle3", "idle4", "drag", "ameath"]
@@ -44,7 +49,7 @@ class IdleRotator:
                  interval_s: int = 15):
         self._state = current_state_provider
         self._set_variant = set_variant_cb
-        self._interval_s = max(1, int(interval_s))
+        self._interval_s = max(_IDLE_ROT_MIN_S, min(_IDLE_ROT_MAX_S, int(interval_s)))
         self._index = 0
         self._timer = QTimer()
         self._timer.setInterval(self._interval_s * 1000)
@@ -62,8 +67,8 @@ class IdleRotator:
 
     @interval_s.setter
     def interval_s(self, v: int) -> None:
-        """Live-update the rotation interval."""
-        self._interval_s = max(1, int(v))
+        """Live-update the rotation interval (clamped to [5, 1800])."""
+        self._interval_s = max(_IDLE_ROT_MIN_S, min(_IDLE_ROT_MAX_S, int(v)))
         self._timer.setInterval(self._interval_s * 1000)
         if self._timer.isActive():
             self._timer.start()  # restart countdown from "now"

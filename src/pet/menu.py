@@ -1,3 +1,6 @@
+from typing import Callable, List
+from pathlib import Path
+
 from PyQt6.QtWidgets import QMenu
 
 ACTION_KEYS = {
@@ -5,7 +8,6 @@ ACTION_KEYS = {
     "safe_zone": "📁 安全区设置",
     "cc_task": "🔌 Claude Code 任务",
     "toggle_mute": "🔊 静音",
-    "toggle_music": "🎵 播放音乐",
     "settings": "⚙ 设置",
     "view_log": "📋 查看日志",
     "quit": "⏻ 退出",
@@ -22,6 +24,32 @@ PLAY_ACTION_LABELS = {
     "ameath": "🕶  ameath（墨镜点头）",
 }
 
+_MAX_MUSIC_ITEMS = 15  # dev-doc/17 §2.2 hard limit
+
+
+def build_music_submenu(
+    tracks: List[Path],
+    on_action: Callable[[str], None],
+) -> QMenu:
+    """Build a '🎵 选曲' submenu from the available music tracks.
+
+    - Scans `tracks` (sorted, stem display).
+    - Max 15 items (dev-doc/17 §2.2).
+    - Each item triggers `on_action("play_music:<filename>")`.
+    - If tracks is empty, returns a placeholder "暂无" submenu.
+    """
+    sub = QMenu("🎵 选曲")
+    if not tracks:
+        a = sub.addAction("暂无")
+        a.setEnabled(False)
+        return sub
+
+    for path in sorted(tracks)[:_MAX_MUSIC_ITEMS]:
+        label = f"🎵 {path.stem}"
+        a = sub.addAction(label)
+        a.triggered.connect(lambda _=False, p=path: on_action(f"play_music:{p.name}"))
+    return sub
+
 
 def build_pet_menu(on_action, settings=None) -> QMenu:
     """Build the right-click menu.  `on_action(key)` is called for every
@@ -31,19 +59,13 @@ def build_pet_menu(on_action, settings=None) -> QMenu:
     `settings` is read (not mutated) only to compute the 🔇 静音/🔊 静音
     label's checked state — keeps the menu visually in sync.
 
-    Bug D / dev-doc/16 §3.8: the menu now has a "🎵 播放音乐" item
-    that triggers the music-lock + ameath-display sequence.
+    dev-doc/17 §2.2: music menu is now a '🎵 选曲' submenu inside the
+    '🎬 动作' submenu, replacing the old top-level toggle.
     """
     m = QMenu()
     for key in ("open_chat", "safe_zone", "cc_task"):
         a = m.addAction(ACTION_KEYS[key])
         a.triggered.connect(lambda _=False, k=key: on_action(k))
-    # 🎵 播放音乐 — toggleable.  Bug D / dev-doc/16 §3.8.
-    music = m.addAction(ACTION_KEYS["toggle_music"])
-    music.setCheckable(True)
-    # The orchestrator owns the lock state and updates this each open;
-    # the menu construction is just a one-time suggestion.
-    music.triggered.connect(lambda _=False, k="toggle_music": on_action(k))
     m.addSeparator()
     mute = m.addAction(ACTION_KEYS["toggle_mute"])
     mute.setCheckable(True)
@@ -52,11 +74,23 @@ def build_pet_menu(on_action, settings=None) -> QMenu:
     mute.triggered.connect(lambda _=False, k="toggle_mute": on_action(k))
 
     # 🎬 动作 submenu (dev-doc/12 §3) — manual one-shots.  Picking
-    # 🕶 ameath here has the same effect as toggling 🎵 on (Bug A+D).
+    # 🕶 ameath here has the same effect as the old 🎵 toggle (Bug A+D).
     action_menu = m.addMenu("🎬 动作")
     for act in PLAY_ACTION_LABELS:
         a = action_menu.addAction(PLAY_ACTION_LABELS[act])
         a.triggered.connect(lambda _=False, ac=act: on_action(f"play:{ac}"))
+
+    # dev-doc/17 §2.2: music picker is appended as a second section
+    # of the action submenu (after a separator).  Tracks are loaded
+    # lazily here so that test patches on MusicPlayer can take effect.
+    try:
+        from pet.sound_manager import MusicPlayer
+        tracks = MusicPlayer().tracks_available()
+    except Exception:
+        tracks = []
+    action_menu.addSeparator()
+    music_sub = build_music_submenu(tracks, on_action)
+    action_menu.addMenu(music_sub)
 
     m.addSeparator()
     for key in ("settings", "view_log"):
