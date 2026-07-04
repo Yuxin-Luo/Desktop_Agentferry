@@ -72,3 +72,38 @@ def test_fallback_actually_used_when_primary_none(app):
     trig.tick()
     assert sm.state == PetState.CLI_THINKING
     assert win.last == PetState.CLI_THINKING
+
+
+def test_no_fallback_primary_none_does_not_raise(app):
+    """Regression 2026-07-04: xterm-watcher path passes fallback=None.
+    When primary() returns None and fallback is None, tick must be a no-op
+    rather than raising TypeError 'NoneType object is not callable'."""
+    sm = PetStateMachine()
+    win = _FakeWindow()
+    trig = StateTrigger(sm, primary=lambda: None, fallback=None, window=win)
+    # Must not raise
+    trig.tick()
+    trig.tick()
+    trig.tick()
+    assert sm.state == PetState.IDLE
+    assert win.last is None
+
+
+def test_no_fallback_primary_event_drives_state(app):
+    """xterm-watcher happy path: fallback=None, primary returns events,
+    state should advance normally."""
+    sm = PetStateMachine()
+    win = _FakeWindow()
+    trig = StateTrigger(sm, primary=lambda: EVENT.CC_START, fallback=None, window=win)
+    trig.tick()
+    assert sm.state == PetState.CLI_THINKING
+    assert win.last == PetState.CLI_THINKING
+
+
+def test_no_window_safe(app):
+    """StateTrigger must work without a QWidget window (window param is now optional).
+    Used when trigger drives state without animating."""
+    sm = PetStateMachine()
+    trig = StateTrigger(sm, primary=lambda: EVENT.CC_START, fallback=None, window=None)
+    trig.tick()  # must not raise
+    assert sm.state == PetState.CLI_THINKING
