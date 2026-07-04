@@ -90,10 +90,21 @@ class PetWindow(QMainWindow):
         self._state_changed_cb(s)
 
     def set_idle_variant(self, idx: int) -> None:
-        """ActionCarousel entry point (was IdleRotator)."""
+        """ActionCarousel entry point.
+
+        idx 0..5 maps to ACTIONS in idle_rotator.py (the 6-action
+        carousel: idle1..idle4, drag, ameath).  Out-of-range idx falls
+        back to the legacy mod-4 idle behaviour for backward-compat
+        with any caller that wasn't updated (Bug 1 / dev-doc/14 §1).
+        """
         if self._state != PetState.IDLE or self._dragging_visual:
             return
-        self._swap_to_movie(gif_for_idle_variant(idx))
+        # Lazy import avoids any module-load circular dep risk.
+        from .idle_rotator import ACTIONS
+        if 0 <= idx < len(ACTIONS):
+            self._swap_to_movie(gif_for_action(ACTIONS[idx]))
+        else:
+            self._swap_to_movie(gif_for_idle_variant(idx))
 
     def set_drag_visual(self, on: bool) -> None:
         """Mouse handler entry point.  While on, every frame is drag.gif."""

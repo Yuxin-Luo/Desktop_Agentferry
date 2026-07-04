@@ -130,3 +130,58 @@ def test_xterm_title_error(qapp):
     StateTrigger(sm=orch.sm, primary=orch._title_poll, fallback=None,
                  window=orch.window).tick()
     assert orch.sm.state == PetState.CLI_ERROR
+
+
+# ---- Bug 2 / dev-doc/14 §2 ------------------------------------------------
+# Music must stop when the carousel action leaves ameath (auto-tick or
+# user menu pick).  Tested by spying on sound.music.stop() across a
+# full Orchestrator wiring.  NOTE: also patch play_voice_for_action —
+# the real call constructs a QMediaPlayer which hangs in offscreen
+# mode (see aemeath-4-bug-batch memory / dev-doc/13 §2).
+
+def test_carousel_tick_leaving_ameath_stops_music(qapp, monkeypatch):
+    """Regression: Bug 2 / dev-doc/14 — when the carousel auto-ticks
+    away from idx 5 (ameath) to idx 0 (idle1), music.stop() must fire."""
+    orch = build_app(show_window=False)
+    stops = []
+    monkeypatch.setattr(orch.sound.music, "stop", lambda: stops.append(1))
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    # Manually drive _on_idle_variant_changed at idx 5 then idx 0.
+    orch._on_idle_variant_changed(5)  # ameath — must NOT stop
+    orch._on_idle_variant_changed(0)  # idle1  — must stop
+    assert stops == [1], f"music.stop() must fire exactly once when leaving ameath; got {stops!r}"
+
+
+def test_carousel_tick_to_ameath_does_not_stop_music(qapp, monkeypatch):
+    """Sanity: ameath → music.stop() must NOT fire (Bug 2 spec)."""
+    orch = build_app(show_window=False)
+    stops = []
+    monkeypatch.setattr(orch.sound.music, "stop", lambda: stops.append(1))
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    orch._on_idle_variant_changed(5)  # ameath
+    assert stops == [], f"music.stop() must NOT fire on entering ameath; got {stops!r}"
+
+
+def test_user_picks_non_ameath_action_stops_music(qapp, monkeypatch):
+    """End-to-end: right-click idle1 stops music if it was playing
+    (Bug 2 / dev-doc/14 §2)."""
+    orch = build_app(show_window=False)
+    stops = []
+    monkeypatch.setattr(orch.sound.music, "stop", lambda: stops.append(1))
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    orch._play_action("idle1")
+    assert stops == [1], f"music.stop() must fire on user pick of non-ameath; got {stops!r}"
+
+
+def test_user_picks_ameath_does_not_stop_music(qapp, monkeypatch):
+    """Sanity: right-click ameath does NOT stop music (it actually
+    starts it)."""
+    orch = build_app(show_window=False)
+    stops = []
+    monkeypatch.setattr(orch.sound.music, "stop", lambda: stops.append(1))
+    plays = []
+    monkeypatch.setattr(orch.sound, "play_music_now", lambda: plays.append(1))
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    orch._play_action("ameath")
+    assert stops == [], f"music.stop() must NOT fire on picking ameath; got {stops!r}"
+    assert plays == [1], "music.play_music_now() must fire on picking ameath"

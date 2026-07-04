@@ -425,16 +425,25 @@ class Orchestrator:
         self.music_timer.on_state_changed(s)
 
     def _on_idle_variant_changed(self, idx: int) -> None:
-        """ActionCarousel (was IdleRotator) tick → window GIF swap +
-        voice cue.  idx maps onto ACTIONS list in idle_rotator.py."""
+        """ActionCarousel tick → window GIF swap + voice cue + music
+        stop when leaving ameath (Bug 2 / dev-doc/14 §2).
+
+        idx maps onto ACTIONS list in idle_rotator.py.  set_idle_variant
+        now resolves the full 6-action range (Bug 1 / dev-doc/14 §1).
+        """
         from pet.idle_rotator import ACTIONS
         if not (0 <= idx < len(ACTIONS)):
             return
         name = ACTIONS[idx]
         self.window.set_idle_variant(idx)
         # Voice pairing per dev-doc/9: each action name has its own wavs.
-        # Note: ameath/drag/get matched voice regardless of trigger source.
         self.sound.play_voice_for_action(name)
+        # Bug 2: ameath ⇄ music is a two-way link — when the displayed
+        # action leaves ameath (carousel auto-tick OR user menu pick),
+        # stop music immediately.  QMediaPlayer.stop() while not
+        # playing is a safe no-op, so this is idempotent.
+        if name != "ameath":
+            self.sound.music.stop()
 
     def _on_music_fire(self) -> None:
         """MusicTimer fire → also swap the pet GIF to ameath so the user

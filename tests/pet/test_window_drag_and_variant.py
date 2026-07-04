@@ -43,6 +43,35 @@ def test_set_idle_variant_swaps_gif_in_idle(win):
     assert Path(w._movie.fileName()).name == "idle3.gif"
 
 
+def test_set_idle_variant_idx_4_shows_drag_gif(win):
+    """Regression: Bug 1 / dev-doc/14 — idx 4 must show drag.gif.
+    Old impl wrapped with mod 4 and fell back to idle1.gif."""
+    from pet.idle_rotator import ACTIONS
+    assert ACTIONS[4] == "drag"
+    w, _ = win
+    w.set_idle_variant(4)
+    assert Path(w._movie.fileName()).name == "drag.gif"
+
+
+def test_set_idle_variant_idx_5_shows_ameath_gif(win):
+    """Regression: Bug 1 / dev-doc/14 — idx 5 must show ameath.gif.
+    Old impl wrapped with mod 4 and fell back to idle2.gif."""
+    from pet.idle_rotator import ACTIONS
+    assert ACTIONS[5] == "ameath"
+    w, _ = win
+    w.set_idle_variant(5)
+    assert Path(w._movie.fileName()).name == "ameath.gif"
+
+
+def test_set_idle_variant_out_of_range_falls_back_to_mod4(win):
+    """Backward-compat: idx > len(ACTIONS) still wraps via mod 4 so any
+    legacy caller (e.g. a future IdleRotator that uses idx 6+ for an
+    extended carousel) keeps working.  7 % 4 = 3 → idle4.gif."""
+    w, _ = win
+    w.set_idle_variant(7)
+    assert Path(w._movie.fileName()).name == "idle4.gif"
+
+
 def test_set_idle_variant_skipped_outside_idle(win):
     w, _ = win
     w.set_state(PetState.CHAT_ACTIVE)
