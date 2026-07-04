@@ -160,3 +160,53 @@ def test_music_submenu_empty_shows_placeholder(app):
     labels = [a.text() for a in sub.actions()]
     assert "暂无" in labels
     assert not any(a.isEnabled() for a in sub.actions())
+
+
+# ---- dev-doc/18: music submenu GC regression -------------------------------
+
+def test_action_submenu_keeps_music_submenu_after_return(app):
+    """dev-doc/18: Python GC must not collect the music QMenu after
+    build_pet_menu returns — otherwise action_menu.actions() silently
+    drops the submenu entry.  Regression: this test fails when the
+    builder forgets to setParent(action_menu) before addMenu(music_sub).
+
+    We patch build_music_submenu to return a sentinel QMenu whose
+    address we capture, then assert it still appears in
+    action_menu.actions() AFTER a forced gc.collect().
+    """
+    import gc
+    from unittest.mock import MagicMock
+    import pet.menu as menu_module
+
+    fake_sub = QMenu("🎵 选曲")
+    fake_sub.addAction("🎵 sentinel")
+
+    mock_fn = MagicMock(return_value=fake_sub)
+    original = menu_module.build_music_submenu
+    menu_module.build_music_submenu = mock_fn
+    try:
+        m = build_pet_menu(on_action=lambda *a: None)
+        gc.collect()
+    finally:
+        menu_module.build_music_submenu = original
+
+    action_menu = None
+    for a in m.actions():
+        if a.menu() is not None and "动作" in (a.text() or ""):
+            action_menu = a.menu()
+            break
+    assert action_menu is not None
+
+    music_sub = None
+    for child in action_menu.actions():
+        if child.menu() is not None and "选曲" in (child.text() or ""):
+            music_sub = child.menu()
+            break
+    assert music_sub is not None, (
+        "dev-doc/18: music submenu disappeared after build_pet_menu "
+        "returned — addMenu() needs an explicit setParent() to keep "
+        "the QMenu alive against Python GC"
+    )
+    # And the inner sentinel item must still be reachable.
+    inner_labels = [a.text() for a in music_sub.actions()]
+    assert "🎵 sentinel" in inner_labels

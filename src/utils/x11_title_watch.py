@@ -26,11 +26,12 @@ _ERROR_PATTERNS = re.compile(
 )
 _ASKING_PATTERNS = re.compile(
     r"\?$|\bChoose\b|\bAllow\?\b|\bDo you want\b|\bY/n\b|"
-    r"\bYes/No\b|请选择|是否",
+    r"\bYes/No\b|\bwaiting\b|\bwait\b|\bawaiting\b|\bquestion\b|"
+    r"请选择|是否|等待|询问|回复|回复中|请输入|请回复|需要|input",
     re.I
 )
 _THINKING_PATTERNS = re.compile(
-    r"\bthinking\b|\bworking\b|\bRunning\b|\bReading\b|\bWriting\b|\.\.\.|wait",
+    r"\bthinking\b|\bworking\b|\bRunning\b|\bReading\b|\bWriting\b|\.\.\.",
     re.I
 )
 

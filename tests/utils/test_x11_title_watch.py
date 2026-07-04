@@ -69,7 +69,20 @@ def test_phase_from_title_thinking():
     assert phase_from_title("Running task 3 of 7...") == "thinking"
     assert phase_from_title("Reading files...") == "thinking"
     assert phase_from_title("Writing output...") == "thinking"
-    assert phase_from_title("wait while processing") == "thinking"
+    # Note: "wait"/"waiting" was moved to ASKING in dev-doc/18 — the
+    # user-reported scenario is "claude [waiting]" when asking the user,
+    # which should drive screen3 not screen2.
+
+
+def test_phase_from_title_waiting_is_asking():
+    """dev-doc/18: \bwait\b / \bwaiting\b / \bawaiting\b map to asking.
+    The user-reported scenario is CC's title becoming 'claude [waiting]'
+    while it waits for the user to answer — that should drive screen3."""
+    assert phase_from_title("claude [waiting]") == "asking"
+    assert phase_from_title("claude | waiting for input") == "asking"
+    assert phase_from_title("claude (awaiting user input)") == "asking"
+    assert phase_from_title("Claude is waiting for your response") == "asking"
+    assert phase_from_title("please wait while I prepare a question") == "asking"
 
 
 def test_phase_from_title_no_match():

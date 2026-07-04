@@ -90,6 +90,11 @@ def build_pet_menu(on_action, settings=None) -> QMenu:
         tracks = []
     action_menu.addSeparator()
     music_sub = build_music_submenu(tracks, on_action)
+    # dev-doc/18: setParent BEFORE addMenu so the child QMenu is
+    # parented on the C++ side; otherwise Python GC can collect
+    # music_sub when this function returns, and the parent's action
+    # for the submenu silently disappears from action_menu.actions().
+    music_sub.setParent(action_menu)
     action_menu.addMenu(music_sub)
 
     m.addSeparator()
