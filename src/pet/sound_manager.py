@@ -1,0 +1,238 @@
+"""SoundManager — voice (short WAVs) + music (mp3) playback.
+
+Design (dev-doc/11-design-sound-and-actions-2026-07-04.md §2.1):
+- One PyQt6 QMediaPlayer + QAudioOutput per player.  Both voice and
+  music use Qt's built-in FFmpeg backend (verified importable: 2026-07-04).
+- Voice playback is one-shot: after `play_for_action()` we let the
+  player run to completion (or stop on next call).  QMediaPlayer keeps
+  ownership of the audio thread; no Python-side threading required.
+- Music is also one-shot: `play_random_now()` picks one mp3, plays it
+  through, then sits idle.  No background loop.
+
+Tests substitute `player_factory` so they can drive playback without
+real QMediaPlayer instances.
+"""
+from __future__ import annotations
+import random
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+from PyQt6.QtCore import QUrl
+from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+
+
+# Pair each pet action / state with one or more voice WAVs.
+# Per dev-doc/9-Ameath-Respursed-Introduction.txt.
+VOICE_BY_ACTION: Dict[str, List[str]] = {
+    "idle1":        ["嗯.wav"],
+    "idle2":        ["看这里.wav", "你，看见我了.wav"],
+    "idle3":        ["嗯，嘿嘿.wav", "嗯，哼哼.wav"],
+    "idle4":        ["嗯，嘿嘿.wav", "嗯，哼哼.wav"],
+    "drag":         ["嘿嘿.wav"],
+    "ameath":       ["现实系统，侵入完成.wav", "一起去拯救世界吧.wav"],
+    "move":         ["嘿嘿.wav", "看这里.wav"],
+}
+
+
+ASSET_ROOT = Path(__file__).resolve().parents[2] / "assets" / "ameath" / "sound"
+
+
+def _list_files(dir_path: Path, suffix: str) -> List[Path]:
+    if not dir_path.exists():
+        return []
+    return sorted(p for p in dir_path.iterdir()
+                  if p.is_file() and p.suffix.lower() == suffix)
+
+
+class VoicePlayer:
+    """Plays one short WAV for an 'action' key (e.g. 'idle2', 'drag')."""
+
+    def __init__(self, voice_dir: Optional[Path] = None,
+                 player_factory: Optional[Callable[[], QMediaPlayer]] = None):
+        # Default to the upstream-style VOICE_BY_ACTION paths under our
+        # assets/ameath/sound/voice mirror.
+        self.voice_dir = Path(voice_dir) if voice_dir else ASSET_ROOT / "voice"
+        self._files: Dict[str, Path] = {}
+        for action, names in VOICE_BY_ACTION.items():
+            for n in names:
+                p = self.voice_dir / n
+                if p.exists():
+                    self._files[n] = p  # last-write-wins; only one n per action matters
+        # Collapse: per action, keep only the files that exist on disk.
+        self._available: Dict[str, List[Path]] = {}
+        for action, names in VOICE_BY_ACTION.items():
+            self._available[action] = [self.voice_dir / n for n in names
+                                       if (self.voice_dir / n).exists()]
+        self._last_path: Optional[Path] = None
+        self._consec = 0
+        self.enabled = True
+        self.volume_pct = 80
+
+        # QMediaPlayer may not exist in headless test runs that never
+        # touch play_for_action; lazy-create so import is cheap.
+        self._player_factory = player_factory
+        self._player: Optional[QMediaPlayer] = None
+
+    def _mk_player(self) -> Optional[QMediaPlayer]:
+        if self._player is None:
+            if self._player_factory is not None:
+                self._player = self._player_factory()
+            else:
+                p = QMediaPlayer()
+                if p is None:
+                    # Audio backend unavailable (headless / no PulseAudio).
+                    self._player = None
+                    return None
+                p.setAudioOutput(QAudioOutput())
+            if self._player is not None and self._player.audioOutput() is not None:
+                self._player.audioOutput().setVolume(self.volume_pct / 100.0)
+        return self._player
+
+    def set_enabled(self, on: bool) -> None:
+        self.enabled = on
+        if not on:
+            self.stop()
+
+    def set_volume(self, pct: int) -> None:
+        pct = max(0, min(100, pct))
+        self.volume_pct = pct
+        if self._player is not None and self._player.audioOutput() is not None:
+            self._player.audioOutput().setVolume(pct / 100.0)
+
+    def play_for_action(self, action: str) -> Optional[Path]:
+        """Pick a WAV from VOICE_BY_ACTION[action] and play it.
+
+        Returns the Path actually played (for test introspection), or
+        None if disabled / no asset / out-of-assets.
+        """
+        if not self.enabled:
+            return None
+        candidates = self._available.get(action, [])
+        if not candidates:
+            return None
+        # Avoid playing the same file 3 times in a row (parity w/ ref upstream).
+        if self._consec >= 2 and self._last_path is not None and len(candidates) > 1:
+            others = [p for p in candidates if p != self._last_path]
+            chosen = random.choice(others) if others else candidates[0]
+        else:
+            chosen = random.choice(candidates)
+
+        if chosen == self._last_path:
+            self._consec += 1
+        else:
+            self._last_path = chosen
+            self._consec = 0
+
+        self._play(chosen)
+        return chosen
+
+    def _play(self, p: Path) -> None:
+        # Subclasses / test stubs override; default uses real QMediaPlayer.
+        pl = self._mk_player()
+        if pl is None:
+            return  # audio backend unavailable
+        pl.stop()
+        pl.setSource(QUrl.fromLocalFile(str(p)))
+        pl.play()
+
+    def stop(self) -> None:
+        if self._player is not None:
+            self._player.stop()
+
+
+class MusicPlayer:
+    """One QMediaPlayer for mp3s in assets/ameath/sound/music.
+
+    No looping — `play_random_now()` picks one song and plays it once.
+    Schedule the next play via `schedule_idle_play(minutes)` which
+    starts a single-shot QTimer (caller-managed).
+    """
+
+    def __init__(self, music_dir: Optional[Path] = None,
+                 player_factory: Optional[Callable[[], QMediaPlayer]] = None):
+        self.music_dir = Path(music_dir) if music_dir else ASSET_ROOT / "music"
+        self._tracks = _list_files(self.music_dir, ".mp3")
+        self._last_track: Optional[Path] = None
+        self.enabled = True
+        self.volume_pct = 60
+        self._player_factory = player_factory
+        self._player: Optional[QMediaPlayer] = None
+
+    def tracks_available(self) -> List[Path]:
+        """Public helper for tests + future 'import more' UI."""
+        return list(self._tracks)
+
+    def _mk_player(self) -> Optional[QMediaPlayer]:
+        if self._player is None:
+            if self._player_factory is not None:
+                self._player = self._player_factory()
+            else:
+                p = QMediaPlayer()
+                if p is None:
+                    self._player = None  # audio backend unavailable
+                    return self._player
+                p.setAudioOutput(QAudioOutput())
+            if self._player is not None and self._player.audioOutput() is not None:
+                self._player.audioOutput().setVolume(self.volume_pct / 100.0)
+        return self._player
+
+    def set_enabled(self, on: bool) -> None:
+        self.enabled = on
+        if not on:
+            self.stop()
+
+    def set_volume(self, pct: int) -> None:
+        pct = max(0, min(100, pct))
+        self.volume_pct = pct
+        if self._player is not None and self._player.audioOutput() is not None:
+            self._player.audioOutput().setVolume(pct / 100.0)
+
+    def play_random_now(self) -> Optional[Path]:
+        if not self.enabled or not self._tracks:
+            return None
+        # Prefer not to repeat the most recent track.
+        pool = [t for t in self._tracks if t != self._last_track] or self._tracks
+        chosen = random.choice(pool)
+        self._last_track = chosen
+        self._play(chosen)
+        return chosen
+
+    def _play(self, p: Path) -> None:
+        pl = self._mk_player()
+        if pl is None:
+            return  # audio backend unavailable
+        pl.stop()
+        pl.setSource(QUrl.fromLocalFile(str(p)))
+        pl.play()
+
+    def stop(self) -> None:
+        if self._player is not None:
+            self._player.stop()
+
+
+class SoundManager:
+    """Thin facade: Orchestrator owns one of these; calls come from
+    IdleRotator (voice on rotation) and MusicTimer (schedule on IDLE)."""
+
+    def __init__(self, voice_dir: Optional[Path] = None,
+                 music_dir: Optional[Path] = None,
+                 voice_player_factory: Optional[Callable[[], QMediaPlayer]] = None,
+                 music_player_factory: Optional[Callable[[], QMediaPlayer]] = None):
+        self.voice = VoicePlayer(voice_dir=voice_dir,
+                                 player_factory=voice_player_factory)
+        self.music = MusicPlayer(music_dir=music_dir,
+                                 player_factory=music_player_factory)
+
+    # --- voice ---
+    def play_voice_for_action(self, action: str) -> Optional[Path]:
+        return self.voice.play_for_action(action)
+
+    def mute_voice(self, on: bool) -> None:
+        self.voice.set_enabled(not on)
+
+    # --- music ---
+    def play_music_now(self) -> Optional[Path]:
+        return self.music.play_random_now()
+
+    def enable_music(self, on: bool) -> None:
+        self.music.set_enabled(on)

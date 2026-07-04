@@ -34,10 +34,26 @@ class SafeZone:
 
 
 @dataclass
+class Sound:
+    """Voice + music playback settings (see dev-doc/11)."""
+    voice_enabled: bool = True
+    music_enabled: bool = True
+    # How often (seconds) the IDLE state cycles between idle1~idle4.gif.
+    idle_rotation_seconds: int = 15
+    # After entering IDLE for this many minutes, play ONE random mp3
+    # one-shot.  Music does not loop — it's a passive presence cue.
+    music_interval_minutes: int = 5
+    # 0..100, applied to QAudioOutput.setVolume().
+    voice_volume: int = 80
+    music_volume: int = 60
+
+
+@dataclass
 class AppSettings:
     code_cli: CodeCli = field(default_factory=CodeCli)
     chat_api: ChatApi = field(default_factory=ChatApi)
     safe_zones: List[SafeZone] = field(default_factory=list)
+    sound: Sound = field(default_factory=Sound)
 
 
 def load_settings(path: Path) -> AppSettings:
@@ -48,6 +64,7 @@ def load_settings(path: Path) -> AppSettings:
         code_cli=CodeCli(**data.get("code_cli", {})),
         chat_api=ChatApi(**data.get("chat_api", {})),
         safe_zones=[SafeZone(**z) for z in data.get("safe_zones", [])],
+        sound=Sound(**data.get("sound", {})),
     )
 
 

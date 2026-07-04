@@ -12,6 +12,9 @@ from pet.state_trigger import StateTrigger
 from pet.character import Character
 from pet.menu import build_pet_menu
 from pet.hover_bubble import HoverBubble
+from pet.sound_manager import SoundManager
+from pet.idle_rotator import IdleRotator
+from pet.music_timer import MusicTimer
 
 from chat.history import History
 from chat.runner import ChatRunner
@@ -74,6 +77,24 @@ class Orchestrator:
         # per-state timeout helper
         self._state_timer: Optional[QTimer] = None
 
+        # sound + idle rotation + music (dev-doc/11)
+        self.sound = SoundManager()
+        self.sound.voice.set_volume(self.settings.sound.voice_volume)
+        self.sound.music.set_volume(self.settings.sound.music_volume)
+        self.sound.mute_voice(not self.settings.sound.voice_enabled)
+        self.sound.enable_music(self.settings.sound.music_enabled)
+        self.idle_rotator = IdleRotator(
+            current_state_provider=lambda: self.sm.state,
+            set_variant_cb=self._on_idle_variant_changed,
+            interval_s=self.settings.sound.idle_rotation_seconds,
+        )
+        self.music_timer = MusicTimer(
+            current_state_provider=lambda: self.sm.state,
+            play_cb=lambda: self.sound.play_music_now(),
+            interval_min=self.settings.sound.music_interval_minutes,
+        )
+        self._wrap_drag_with_voice()
+
         # hooks
         self._wire_menu()
 
@@ -103,8 +124,12 @@ class Orchestrator:
         elif key == "safe_zone":
             self._open_safe_zone_settings()
         elif key == "toggle_mute":
-            self.muted = not self.muted
-            _log.info(f"mute toggled: {self.muted}")
+            new_state = not self.settings.sound.voice_enabled
+            self.settings.sound.voice_enabled = new_state
+            self.sound.mute_voice(not new_state)
+            from config.settings import save_settings
+            save_settings(self.settings, self.settings_path)
+            _log.info(f"voice muted={not new_state}")
         elif key == "view_log":
             self._open_log_viewer()
         elif key == "quit":
@@ -330,9 +355,33 @@ class Orchestrator:
         self._state_timer.start(timeout_ms)
 
     def _on_state_changed(self, s: PetState):
-        """Wrap window.set_state to also schedule per-state timeouts."""
+        """Wrap window.set_state to also schedule per-state timeouts
+        and notify the idle rotator + music timer."""
         _log.debug(f"state={s}")
         self._schedule_state_timeouts(s)
+        self.idle_rotator.on_state_changed(s)
+        self.music_timer.on_state_changed(s)
+
+    def _on_idle_variant_changed(self, idx: int) -> None:
+        """IdleRotator -> (window GIF swap + voice cue)."""
+        self.window.set_idle_variant(idx)
+        # Voice pairing per dev-doc/9: voice key = "idle{idx+1}".
+        self.sound.play_voice_for_action(f"idle{idx + 1}")
+
+    def _wrap_drag_with_voice(self) -> None:
+        """Wrap PetWindow.set_drag_visual so the first time drag starts
+        we play 嘿嘿.wav once per drag session (the underlying impl is
+        idempotent on transitions, so this fires exactly once per
+        press→release)."""
+        _orig_set_drag = self.window.set_drag_visual
+        def _set_drag(on: bool) -> None:
+            is_start = on and not getattr(self.window, "_dragging_visual", False)
+            _orig_set_drag(on)
+            if is_start:
+                self.sound.play_voice_for_action("drag")
+        # Monkey-patched method on a QObject subclass — return None to satisfy
+        # sip void contract (see aemeath-4-bug-batch memory).
+        self.window.set_drag_visual = _set_drag
 
     # --- test helpers ---
     def inject_fake_event(self, name: str):
