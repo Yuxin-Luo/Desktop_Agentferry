@@ -535,18 +535,32 @@ def test_music_finished_event_unlocks(qapp, monkeypatch):
     assert orch._music_lock_active is False, "natural-end must release lock"
 
 
-def test_toggle_music_engages_and_disengages_lock(qapp, monkeypatch):
-    """Bug D / dev-doc/16 §3.7: right-click 🎵 播放音乐 toggles."""
+def test_play_specific_music_engages_and_releases_lock(qapp, monkeypatch):
+    """dev-doc/17 §2.2: right-click 🎵 选曲 plays the chosen track +
+    engages lock + ameath.gif.  Manual unlock releases the lock and
+    stops the player (Bug A+D / dev-doc/16 paths preserved)."""
     orch = build_app(show_window=False)
-    monkeypatch.setattr(orch.sound, "play_music_now", lambda: 1)
     monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
     stops = []
     monkeypatch.setattr(orch.sound.music, "stop", lambda: stops.append(1))
-    # Toggle ON
-    orch._toggle_music()
+    # Stub MusicPlayer.play_specific so we don't touch real QMediaPlayer
+    # AND so we can verify the chosen path is what's asked for.
+    asked_paths = []
+    def fake_play_specific(p):
+        asked_paths.append(p)
+        return p
+    monkeypatch.setattr(orch.sound.music, "play_specific", fake_play_specific)
+    # Pick a real track so filename resolution matches.
+    available = orch.sound.music.tracks_available()
+    if not available:
+        pytest.skip("no music tracks in assets/ameath/sound/music/")
+    filename = available[0].name
+    # Play ON — should lock + swap to ameath.gif.
+    orch._play_specific_music(filename)
     assert orch._music_lock_active is True
     assert Path(orch.window._movie.fileName()).name == "ameath.gif"
-    # Toggle OFF
-    orch._toggle_music()
+    assert asked_paths == [available[0]]
+    # Manual unlock — must stop player.
+    orch._unlock_music(stop_player=True)
     assert orch._music_lock_active is False
-    assert stops == [1], "toggling off must stop player"
+    assert stops == [1], "manual unlock must stop player"
