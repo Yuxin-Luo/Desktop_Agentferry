@@ -30,6 +30,7 @@ _MAX_MUSIC_ITEMS = 15  # dev-doc/17 §2.2 hard limit
 def build_music_submenu(
     tracks: List[Path],
     on_action: Callable[[str], None],
+    parent_menu: QMenu,
 ) -> QMenu:
     """Build a '🎵 选曲' submenu from the available music tracks.
 
@@ -37,8 +38,10 @@ def build_music_submenu(
     - Max 15 items (dev-doc/17 §2.2).
     - Each item triggers `on_action("play_music:<filename>")`.
     - If tracks is empty, returns a placeholder "暂无" submenu.
+    - parent_menu is passed to ensure proper Qt parenting.
     """
-    sub = QMenu("🎵 选曲")
+    sub = QMenu(parent_menu)
+    sub.setTitle("🎵 选曲")
     if not tracks:
         a = sub.addAction("暂无")
         a.setEnabled(False)
@@ -80,22 +83,16 @@ def build_pet_menu(on_action, settings=None) -> QMenu:
         a = action_menu.addAction(PLAY_ACTION_LABELS[act])
         a.triggered.connect(lambda _=False, ac=act: on_action(f"play:{ac}"))
 
-    # dev-doc/20 §2: 🎵 选曲 is now a top-level peer of 🎬 动作
-    # (hover 右侧展开子菜单).  Previously it was a nested submenu of
-    # 🎬 动作 (dev-doc/17 §2.2); that placement was abandoned because
-    # music switching is a frequent operation that deserves top-level
-    # visibility.  Tracks are loaded lazily here so test patches on
-    # MusicPlayer can take effect.
+    # dev-doc/20 §2: 🎵 选曲 is a top-level submenu (hover 右侧展开),
+    # peer of 🎬 动作.  Tracks are loaded lazily here so test patches
+    # on MusicPlayer can take effect.
     try:
         from pet.sound_manager import MusicPlayer
         tracks = MusicPlayer().tracks_available()
     except Exception:
         tracks = []
-    music_sub = build_music_submenu(tracks, on_action)
-    # dev-doc/18: setParent BEFORE addMenu so the child QMenu is
-    # parented on the C++ side; otherwise Python GC can collect
-    # music_sub when this function returns.
-    music_sub.setParent(m)
+    # Use the helper function to build the music submenu with proper parenting
+    music_sub = build_music_submenu(tracks, on_action, m)
     m.addMenu(music_sub)
 
     m.addSeparator()

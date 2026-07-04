@@ -51,6 +51,7 @@ class CliScreenRotator:
         Swap to the screen matching `phase`, or to default if None."""
         target = self._phase_to_screen.get(phase or "default", "screen1.gif")
         if target != self._current_screen:
+            print(f"[CliScreenRotator] phase={phase}, screen {self._current_screen} -> {target}")
             self._current_screen = target
             self._swap(target)
 

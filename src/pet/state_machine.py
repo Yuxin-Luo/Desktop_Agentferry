@@ -44,12 +44,13 @@ _EXPLICIT: Dict[Tuple[PetState, EVENT], PetState] = {
     (PetState.CHAT_ACTIVE, EVENT.SEND_MSG): PetState.WAITING,
     (PetState.WAITING, EVENT.CHAT_REPLY): PetState.CHAT_ACTIVE,
     # CLI lifecycle
+    # dev-doc/20 fix: removed CLI_THINKING + TIMEOUT_60S → IDLE transition
+    # so CC stays in CLI states until CC_DONE or CC_ERROR events arrive.
     (PetState.IDLE, EVENT.CC_START): PetState.CLI_THINKING,
     (PetState.CLI_THINKING, EVENT.CC_THINKING): PetState.CLI_THINKING,
     (PetState.CLI_THINKING, EVENT.CC_DONE): PetState.CLI_CELEBRATE,
     (PetState.CLI_THINKING, EVENT.CC_ERROR): PetState.CLI_ERROR,
     (PetState.CLI_THINKING, EVENT.CC_LONG_WAIT): PetState.CLI_LONG_WAIT,
-    (PetState.CLI_THINKING, EVENT.TIMEOUT_60S): PetState.IDLE,
     (PetState.CLI_LONG_WAIT, EVENT.CC_DONE): PetState.CLI_CELEBRATE,
     (PetState.CLI_LONG_WAIT, EVENT.CC_ERROR): PetState.CLI_ERROR,
     (PetState.CLI_LONG_WAIT, EVENT.CC_LONG_WAIT): PetState.CLI_LONG_WAIT,

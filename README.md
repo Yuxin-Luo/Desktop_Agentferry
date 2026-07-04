@@ -351,7 +351,7 @@ Aemeath 严格按白名单操作。常见原因：
 ### 12.1 如何加歌（dev-doc/20 §6.1）
 
 把 `.mp3` 文件放进 `assets/ameath/sound/music/` 目录即可。右键 aemeath →
-🎵 选曲 会自动列出（最多 15 首，文件名 stem 当标题）。
+🎵 选曲（hover 右侧展开子菜单）会自动列出（最多 15 首，文件名 stem 当标题）。
 
 ```bash
 # 例：加一首《雨夜》
@@ -360,6 +360,10 @@ cp ~/Music/雨夜.mp3 assets/ameath/sound/music/
 # 重启 aemeath 让 MusicPlayer 重新扫盘
 aemeath
 ```
+
+**子菜单结构**：
+- 🎬 动作（hover → 展开固定动作选项：idle1/idle2/idle3/idle4/drag/ameath）
+- 🎵 选曲（hover → 展开动态扫描的音乐文件）
 
 子菜单按文件名升序排序；超出 15 首的部分会被截断（dev-doc/17 §2.2 硬限）。
 

@@ -44,10 +44,12 @@ from utils.log import get_logger
 _log = get_logger("aemeath.main")
 
 # Per-state timeout map: state -> (timeout_ms, timeout_event)
+# dev-doc/20 fix: CLI_THINKING has no timeout — it should stay in CC
+# states until CC_DONE or CC_ERROR events arrive, not fall back to IDLE
+# after 60s.
 _STATE_TIMEOUTS = {
     PetState.CLI_CELEBRATE: (5000, EVENT.TIMEOUT_5S),
     PetState.CLI_ERROR: (2000, EVENT.TIMEOUT_2S),
-    PetState.CLI_THINKING: (60000, EVENT.TIMEOUT_60S),
     PetState.HOVER_BUBBLE: (3000, EVENT.TIMEOUT_3S),
 }
 
@@ -330,7 +332,9 @@ class Orchestrator:
         gates on self._state == IDLE
         (Bug B / dev-doc/16 §1).
         """
+        old = self.window.state()
         new = self.sm.on_event(evt)
+        _log.info(f"transition: {evt.name} -> state {old.value} -> {new.value}")
         if self.window.state() != new:
             self.window.set_state(new)
 
@@ -349,6 +353,7 @@ class Orchestrator:
         Re-click while running toggles: kill the old runner + dialog and
         fire CC_DONE (consistent with xterm-watcher behaviour).
         """
+        _log.info("[_start_cc] called")
         from PyQt6.QtWidgets import QMessageBox
 
         zone = next((z for z in self.settings.safe_zones if z.default), None) or (
@@ -367,6 +372,7 @@ class Orchestrator:
 
         # Toggle: re-clicking kills the prior session.
         if self.cc_runner and self.cc_runner.is_running():
+            _log.info("[_start_cc] stopping existing CC session")
             self._stop_cc()
             if self.cc_dialog is not None:
                 self.cc_dialog.deleteLater()  # self-review #C
@@ -384,6 +390,7 @@ class Orchestrator:
         )
         try:
             self.cc_runner.start()
+            _log.info("[_start_cc] CC runner started")
         except Exception as e:
             QMessageBox.critical(self.window, "CC 任务", f"启动失败: {e}")
             self.cc_runner = None
@@ -391,11 +398,13 @@ class Orchestrator:
 
         self.cc_stream = CCStreamReader(self.cc_runner)
         self.cc_stream.start()
+        _log.info("[_start_cc] CC stream reader started")
 
         # User decision #13: send a short Chinese greeting as the first user
         # message so claude REPL starts immediately (otherwise stdin stays
         # blank and claude either hangs or sends a malformed prompt).
         self.cc_runner.write("你好，请简短介绍一下你能做什么，然后等我下一步指令。")
+        _log.info("[_start_cc] greeting sent to CC")
 
         self.cc_dialog = CCDialog(
             runner=self.cc_runner,
@@ -403,6 +412,7 @@ class Orchestrator:
             parent=self.window,
         )
         self.cc_dialog.show()
+        _log.info("[_start_cc] CC dialog shown")
 
         self._transition(EVENT.CC_START)
         self._schedule_cc_poll()
@@ -416,6 +426,7 @@ class Orchestrator:
         self.cc_poll_timer.setInterval(200)
         self.cc_poll_timer.timeout.connect(self._cc_poll)
         self.cc_poll_timer.start()
+        _log.info("[_schedule_cc_poll] poll timer started")
 
     def _cc_poll(self) -> None:
         """Drain queued events; dispatch to dialog / questions / phase / SM.
@@ -430,6 +441,7 @@ class Orchestrator:
             return
         events = self.cc_stream.drain()
         for raw in events:
+            _log.info(f"[_cc_poll] raw event: {raw.get('type', 'unknown')}")
             # 1. Dialog text append.
             if self.cc_dialog is not None:
                 self.cc_dialog.handle_event(raw)
@@ -437,12 +449,14 @@ class Orchestrator:
             # 2. Structured question (permission / multi-choice) — exclusive.
             q = detect_question(raw, self._safe_tool_set)
             if q is not None:
+                _log.info(f"[_cc_poll] question detected: {q['kind']}")
                 self._handle_question(q)
                 continue
 
             # 3. Phase → screen + status bar.
             phase = phase_for(raw)
             if phase:
+                _log.info(f"[_cc_poll] phase={phase}")
                 self.cli_screen_rotator.notify_phase(phase)
                 if self.cc_dialog is not None:
                     self.cc_dialog.set_status_phase(phase)
@@ -451,10 +465,12 @@ class Orchestrator:
             data = raw.get("data") or {}
             evt = cc_event_to_pet_state(data)
             if evt in (EVENT.CC_DONE, EVENT.CC_ERROR):
+                _log.info(f"[_cc_poll] ending event: {evt.name}")
                 self._stop_cc()
                 self._transition(evt)
                 return
             elif evt is not None:
+                _log.info(f"[_cc_poll] transition event: {evt.name}")
                 self._transition(evt)
 
     def _handle_question(self, q: dict) -> None:
@@ -626,7 +642,7 @@ class Orchestrator:
     def _on_state_changed(self, s: PetState):
         """Wrap window.set_state to also schedule per-state timeouts
         and notify the idle rotator + cli screen rotator + music timer."""
-        _log.debug(f"state={s}")
+        _log.info(f"state changed to {s.value}")
         self._schedule_state_timeouts(s)
         self.idle_rotator.on_state_changed(s)
         self.cli_screen_rotator.on_state_changed(s)
@@ -648,8 +664,10 @@ class Orchestrator:
         if not (0 <= idx < len(ACTIONS)):
             return
         name = ACTIONS[idx]
+        _log.info(f"[_on_idle_variant_changed] idx={idx}, action={name}, state={self.window.state().value}")
         # Bug A / dev-doc/16 §3.3: lock wins over the timer.
         if self._music_lock_active:
+            _log.info(f"[_on_idle_variant_changed] blocked: music_lock_active=True")
             return
         self.window.set_idle_variant(idx)
         # Voice pairing per dev-doc/9: each action name has its own wavs.
@@ -673,20 +691,23 @@ class Orchestrator:
         """Bug A / dev-doc/16 §3.2: pin the carousel at the current
         action and put ameath on screen.  Idempotent."""
         if self._music_lock_active:
+            _log.info("[_lock_music] already locked, skipping")
             return
         self._music_lock_active = True
         self.idle_rotator.set_music_lock(True)
         self.window.play_action("ameath")
-        _log.info("music lock engaged")
+        _log.info("[_lock_music] music lock engaged")
 
     def _unlock_music(self, stop_player: bool = True) -> None:
         """Bug A / dev-doc/16 §3.5: release the lock and (optionally)
         stop the music player.  Idempotent.  Carousel will resume from
         the current index on its next tick."""
         if not self._music_lock_active:
+            _log.info("[_unlock_music] not locked, skipping")
             return
         self._music_lock_active = False
         self.idle_rotator.set_music_lock(False)
+        _log.info(f"[_unlock_music] music lock released, stop_player={stop_player}")
         if stop_player:
             # Disarm the finished callback BEFORE stop() so the
             # resulting StoppedState transition doesn't fire it

@@ -124,9 +124,14 @@ class IdleRotator:
         # else.  Even if SM is still IDLE, we keep the carousel pinned
         # at the current index while the user is enjoying a song.
         if self._music_locked:
+            print(f"[IdleRotator] tick blocked: music_locked=True")
             return
         if self._state() != PetState.IDLE:
+            print(f"[IdleRotator] tick blocked: state={self._state().value}")
             self._timer.stop()
             return
+        old = ACTIONS[self._index % COUNT]
         self._index = (self._index + 1) % COUNT
+        new = ACTIONS[self._index % COUNT]
+        print(f"[IdleRotator] tick: {old} -> {new}")
         self._set_variant(self._index)
