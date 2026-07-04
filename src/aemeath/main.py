@@ -363,22 +363,45 @@ class Orchestrator:
                 return ev
         return None
 
+    def _stop_cc_polling(self):
+        """Stop the title-poll QTimer and detach the watcher.
+
+        Called when xterm dies OR CC reaches a terminal state
+        (CC_DONE / CC_ERROR).  Without this, the 1-second poll loop
+        keeps firing CC_DONE on every tick after the user has left CC
+        mode; each emit fires window.set_state(IDLE) → carousel reset
+        → idle1.gif + 嗯.wav replayed forever (Bug 5 / dev-doc/15).
+        """
+        if self.cc_poll_timer is not None:
+            self.cc_poll_timer.stop()
+            self.cc_poll_timer = None
+        self.title_watcher = None
+
     def _title_poll(self):
         if not self.title_watcher:
             return None
         s = self.title_watcher.current_state()
         if s is not None:
-            return {
+            evt = {
                 PetState.CLI_THINKING: EVENT.CC_THINKING,
                 PetState.CLI_CELEBRATE: EVENT.CC_DONE,
                 PetState.CLI_ERROR: EVENT.CC_ERROR,
             }.get(s)
+            # Terminal CC events: stop polling — Bug 5.
+            if evt in (EVENT.CC_DONE, EVENT.CC_ERROR):
+                self._stop_cc_polling()
+            return evt
         # Title unreadable OR no regex match.  If the xterm process is
         # gone, the user closed it externally (e.g. xterm window's own
         # close button, or Ctrl-D out of claude).  Treat that as a
         # successful CC_DONE so the pet transitions back to IDLE rather
         # than sitting at CLI_THINKING for 60s.  See dev-doc/12 §1.
+        # Bug 5 fix: stop polling here too, otherwise the CC_DONE
+        # event keeps firing every second forever (xterm is dead,
+        # is_running() keeps returning False, _title_poll keeps
+        # returning CC_DONE).
         if self.xterm_spawner and not self.xterm_spawner.is_running():
+            self._stop_cc_polling()
             return EVENT.CC_DONE
         return None
 
