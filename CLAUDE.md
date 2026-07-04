@@ -107,6 +107,23 @@ Desktop_Agentferry/
 ### 6.3 决策缺"为什么"（Rule 3）
 任何"我选 X 不选 Y"的决定，**必须**能在 dev-doc 或回复里说清理由。说不清 → 重新调研。
 
+### 6.4 pytest hang ≥ 2 次（dev-doc/22 + 23）
+当**同一次** `pytest` 调用或同一测试集合 hang / 失败 ≥ 2 次时：
+1. **立刻停止**继续调 `-k` / `--co` / 二分定位。Rule 8 的 5 次上限对 pytest **太宽松**——每次输出都进 context，token 爆炸。
+2. 写 `dev-doc/N-debug-xxx-YYYY-MM-DD.md`，记下：症状、已尝试的组合、失败边界、根因猜想。
+3. 标 deferred，**转去做用户交代的事**；不要当场修。
+4. workaround 见 dev-doc/23 §4（`pytest-forked` / 子目录 / CI skip）。
+
+**背景**：dev-doc/21 实施中曾因 pre-existing audio teardown hang 烧掉大量 token。详见 dev-doc/22。
+
+### 6.5 测试调用纪律（dev-doc/22，5 条铁律）
+每次 `pytest` 之前必须答 3 个问题（见 dev-doc/22 Rule 1）：
+1. 这次跑的哪一行输出会改变我的下一步？
+2. 如果失败了我会做什么？
+3. 能不能用更小的子集？
+
+默认只跑刚改的源文件的测试（Rule 2）。**不维护手写 XML 跳过表**——用纪律 + 必要时 `pytest-testmon`。
+
 ---
 
 ## 7. 与用户沟通的样式
@@ -138,4 +155,4 @@ Desktop_Agentferry/
 
 ---
 
-*最后更新：2026-07-03 · 与 `Reference/Code/README.md` 同步维护*
+*最后更新：2026-07-04 · 加入 §6.4 pytest hang + §6.5 测试调用纪律（dev-doc/22/23）*
