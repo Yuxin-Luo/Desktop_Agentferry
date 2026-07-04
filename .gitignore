@@ -12,3 +12,12 @@ htmlcov/
 *.swp
 .idea/
 .vscode/
+# Video assets — only GIFs are tracked under docs/ (small, README-friendly).
+# Anything bigger is hosted externally (e.g. Bilibili) and ignored here.
+*.webm
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.flv
+*.m4v

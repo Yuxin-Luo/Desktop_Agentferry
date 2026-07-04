@@ -24,7 +24,7 @@ from llm.anthropic_client import make_client
 
 from cli.runner import ClaudeCodeRunner
 from cli.cc_stream_reader import CCStreamReader
-from cli.event_mapper import cc_event_to_pet_state, phase_for
+from cli.event_mapper import cc_event_to_pet_state, phase_for, phase_for_text
 from cli.question_detector import detect_question
 from cli.safe_tools import _DEFAULT_SAFE
 from cli.cc_dialog import CCDialog
@@ -34,7 +34,10 @@ from cli.cc_dialog import CCDialog
 # back to a terminal-based UI.
 # from cli.xterm_spawner import XtermSpawner
 from cli import permission_dialog
-from cli.cc_question_dialog import ask_choice
+# dev-doc/21 simplify: ask_choice no longer invoked (multi-choice is
+# fully text-driven via phase_for_text + input field).  The
+# cc_question_dialog.py module is kept for future use.
+# from cli.cc_question_dialog import ask_choice
 
 # from utils.x11_title_watch import X11TitleWatcher, phase_from_title
 from utils.errors import ERROR_FALLBACK_PHRASE
@@ -75,6 +78,13 @@ class Orchestrator:
         self.cc_stream = None  # CCStreamReader, set in _start_cc
         self.cc_dialog: Optional[CCDialog] = None
         self.cc_poll_timer: Optional[QTimer] = None
+
+        # dev-doc/21: rolling buffer for the last ~2 KB of assistant text
+        # so phase_for_text can scan across multiple content_block_delta
+        # events.  Streamed CC replies often split one answer into many
+        # deltas — scanning a single fragment won't catch option lists.
+        self._cc_text_buffer: str = ""
+        self._cc_text_buffer_max: int = 2048
 
         # dev-doc/20 §3.11: xterm-spawner / title-watcher fields kept
         # (commented, with deprecation note) for future re-activation.
@@ -409,6 +419,7 @@ class Orchestrator:
         self.cc_dialog = CCDialog(
             runner=self.cc_runner,
             on_close=self._on_cc_dialog_closed,
+            on_user_send=self._on_cc_user_send,
             parent=self.window,
         )
         self.cc_dialog.show()
@@ -441,7 +452,12 @@ class Orchestrator:
             return
         events = self.cc_stream.drain()
         for raw in events:
-            _log.info(f"[_cc_poll] raw event: {raw.get('type', 'unknown')}")
+            outer_t = raw.get("type", "unknown")
+            inner_t = ""
+            data = raw.get("data") or {}
+            if isinstance(data, dict):
+                inner_t = data.get("type", "")
+            _log.info(f"[_cc_poll] raw event: outer={outer_t}, inner={inner_t}")
             # 1. Dialog text append.
             if self.cc_dialog is not None:
                 self.cc_dialog.handle_event(raw)
@@ -450,11 +466,41 @@ class Orchestrator:
             q = detect_question(raw, self._safe_tool_set)
             if q is not None:
                 _log.info(f"[_cc_poll] question detected: {q['kind']}")
+                # dev-doc/21: drive the asking/asking pin so the pet
+                # shows screen3 while the user decides.  Release on
+                # answer via _on_cc_user_send (button+input in dialog).
+                if q["kind"] == "choice":
+                    self.cli_screen_rotator.notify_phase("asking")
                 self._handle_question(q)
                 continue
 
             # 3. Phase → screen + status bar.
-            phase = phase_for(raw)
+            # Maintain rolling buffer first (text-scan needs cross-event view).
+            fragment = _extract_text_for_phase(raw)
+            if fragment:
+                self._cc_text_buffer = (
+                    self._cc_text_buffer + fragment)[-self._cc_text_buffer_max:]
+                if inner_t in ("content_block_delta", "assistant", "result"):
+                    _log.info(f"[_cc_poll] fragment (len={len(fragment)}, "
+                              f"inner={inner_t}): {fragment!r}")
+            # dev-doc/21 root cause fix: phase_for_text takes priority over
+            # phase_for's generic "assistant→thinking" mapping.  CC emits
+            # an `assistant` event to start thinking, then mid-event spits
+            # out the actual `A./B.` option list as `content_block_delta`
+            # events under the same `assistant` envelope — the inner-type
+            # check returns 'thinking' for ALL of them and buries the
+            # asking pattern.  Text-scan on the buffer is authoritative
+            # because it sees the whole message.
+            text_p = None
+            if self._cc_text_buffer:
+                text_p = phase_for_text(self._cc_text_buffer)
+                if text_p:
+                    _log.info(f"[_cc_poll] text-scan matched phase={text_p}, "
+                              f"buffer tail={self._cc_text_buffer[-200:]!r}")
+            # Inner-type phase as fallback.  Only kicks in when text-scan
+            # didn't detect a list/error pattern.
+            inner_p = phase_for(raw) if text_p is None else None
+            phase = text_p or inner_p
             if phase:
                 _log.info(f"[_cc_poll] phase={phase}")
                 self.cli_screen_rotator.notify_phase(phase)
@@ -470,6 +516,10 @@ class Orchestrator:
                 self._transition(evt)
                 return
             elif evt is not None:
+                # dev-doc/21: assistant / result / done — finalised a turn.
+                # Clear the rolling buffer so the next turn starts fresh.
+                if inner_t in ("result", "done", "assistant"):
+                    self._cc_text_buffer = ""
                 _log.info(f"[_cc_poll] transition event: {evt.name}")
                 self._transition(evt)
 
@@ -479,6 +529,8 @@ class Orchestrator:
         permission + auto_allow → write 'Y' directly (safe tool, no prompt).
         permission + manual → QMessageBox Y/N → write 'Y' or 'N'.
         choice → modal button dialog → write options_raw[idx].value.
+                  If options are empty (malformed AskUserQuestion) →
+                  degrade to a Y/N permission prompt.
         """
         if q["kind"] == "permission":
             if q.get("auto_allow"):
@@ -489,16 +541,25 @@ class Orchestrator:
             else:
                 self.cc_runner.write("N\n")
         elif q["kind"] == "choice":
-            opts = q.get("options") or []
-            opts_raw = q.get("options_raw") or []
-            idx = ask_choice(self.window, q["text"], opts)
-            if idx is None:
-                return
-            if 0 <= idx < len(opts_raw):
-                self.cc_runner.write(opts_raw[idx]["value"])
-            elif 0 <= idx < len(opts):
-                # Fallback when raw missing — write the display label.
-                self.cc_runner.write(opts[idx])
+            # dev-doc/21 simplify: CC's multi-choice is fully text-driven.
+            # Pet switches to screen3 (asking) so the user knows CC is
+            # waiting, but the actual reply happens in the input field
+            # as free text (CC parses "yes" / "A" / "1" itself).
+            _log.info(f"[_handle_question] choice → screen3 (asking); "
+                      f"user replies via input: {q['text']}")
+            return
+
+    def _on_cc_user_send(self) -> None:
+        """dev-doc/21: user clicked 发送 / pressed Enter in CCDialog.
+
+        Release the CliScreenRotator's asking-pin so the default screen
+        is allowed on the next `result` event.  Resets the error hold
+        so a fast user reply shortens the screen4 lock.  Clears the
+        rolling text buffer so old option/error text isn't re-scanned.
+        """
+        self.cli_screen_rotator.release_asking()
+        self._cc_text_buffer = ""
+        _log.info("[_on_cc_user_send] asking pin released; user replied")
 
     def _on_cc_dialog_closed(self) -> None:
         """User closed the CCDialog — kill the CC subprocess + free widget.
@@ -783,6 +844,7 @@ class Orchestrator:
         if not p.exists():
             _log.warning(f"cli screen asset missing: {p}")
             return
+        _log.info(f"[_swap_cli_screen] -> {file_name}")
         self.window._swap_to_movie(QMovie(str(p)))
 
     def _wrap_drag_with_voice(self) -> None:
@@ -807,6 +869,71 @@ class Orchestrator:
         if m:
             self.sm.on_event(m)
             self.window.set_state(self.sm.state)
+
+
+def _extract_text_for_phase(raw: dict) -> str:
+    """Pull ALL possible text fragments from a raw CC event into one string.
+
+    Used by `phase_for_text()` to detect error / option prompts in plain
+    text output.  Walks assistant.message.content[] blocks and tool result
+    payloads, concatenating any text/thinking/diff fields.
+
+    NOTE: CC may emit `assistant` events with the full text, OR split
+    it across many `content_block_delta` events.  This helper unions both:
+    content_block_delta.delta.text is appended too.
+    """
+    data = raw.get("data") if raw.get("data") is not None else raw
+    if not isinstance(data, dict):
+        return ""
+    parts: list[str] = []
+    # Top-level `text` (rare but exists in result events).
+    t = data.get("text")
+    if isinstance(t, str):
+        parts.append(t)
+    # content_block_delta.delta.text — streaming text fragments.
+    delta = data.get("delta") or {}
+    if isinstance(delta, dict):
+        dt = delta.get("text")
+        if isinstance(dt, str):
+            parts.append(dt)
+        inner = delta.get("delta")  # nested delta (rare)
+        if isinstance(inner, dict):
+            idt = inner.get("text")
+            if isinstance(idt, str):
+                parts.append(idt)
+    # assistant.message.content[]
+    msg = data.get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, list):
+        for blk in content:
+            if not isinstance(blk, dict):
+                continue
+            for k in ("text", "thinking", "input", "content", "reasoning"):
+                v = blk.get(k)
+                if isinstance(v, str):
+                    parts.append(v)
+                elif isinstance(v, list):
+                    for sub in v:
+                        if isinstance(sub, dict):
+                            sv = sub.get("text")
+                            if isinstance(sv, str):
+                                parts.append(sv)
+    # tool_use_result.content (string OR list of blocks)
+    r = data.get("content")
+    if isinstance(r, str):
+        parts.append(r)
+    elif isinstance(r, list):
+        for sub in r:
+            if isinstance(sub, dict):
+                sv = sub.get("text")
+                if isinstance(sv, str):
+                    parts.append(sv)
+    # stdout_text / stderr fallback shapes
+    for k in ("stdout_text", "stderr"):
+        v = data.get(k)
+        if isinstance(v, str):
+            parts.append(v)
+    return "\n".join(parts)
 
 
 def build_app(show_window: bool = True) -> Orchestrator:

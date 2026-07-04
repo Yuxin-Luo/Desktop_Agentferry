@@ -32,6 +32,12 @@ def detect_question(event: dict, safe_tool_set: Set[str]) -> Optional[Dict[str, 
     safe-tools whitelist and any user-configured extras.  Passed as a set
     (not settings) so this module has zero coupling to AppSettings — see
     dev-doc/20 §3.4 self-review #B.
+
+    dev-doc/21: AskUserQuestion has a special branch — it ALWAYS returns
+    a `choice` kind (never the Y/N permission fallback) so that
+    AskUserQuestion is handled as a multi-choice modal, matching the
+    user's UX expectation.  Any other tool that happens to have an
+    `options` / `choices` key in its input also returns `choice`.
     """
     # CCStreamReader wraps payloads under {"data": <inner>}; tolerate both.
     data = event.get("data") if event.get("data") is not None else event
@@ -48,13 +54,27 @@ def detect_question(event: dict, safe_tool_set: Set[str]) -> Optional[Dict[str, 
         name = block.get("name", "")
         input_dict = block.get("input") or {}
 
+        # dev-doc/21: AskUserQuestion ALWAYS routes through the choice
+        # modal, regardless of whether options were cleanly parsed.  We
+        # synthesise empty options so ask_choice shows a message and the
+        # caller (main.py) can still drive the asking-phase screen.
+        if name == "AskUserQuestion":
+            raw_opts = _extract_options_raw(input_dict)
+            return {
+                "kind": "choice",
+                "text": input_dict.get("question",
+                                       "CC 想问你一个问题 — 但选项格式异常"),
+                "options": [o["label"] for o in raw_opts],
+                "options_raw": raw_opts,
+            }
+
         # Auto-allow: tool is in safe_tool_set.
         if name in safe_tool_set:
             return {"kind": "permission", "tool_name": name,
                     "auto_allow": True,
                     "text": f"工具 {name}（自动允许）"}
 
-        # Structured choice: AskUserQuestion or similar.
+        # Structured choice: any tool with options / choices input.
         raw_opts = _extract_options_raw(input_dict)
         if raw_opts:
             return {

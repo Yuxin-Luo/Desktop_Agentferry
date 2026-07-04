@@ -9,28 +9,29 @@ License of this file (aemeath):
   SPDX-License-Identifier: GPL-3.0-or-later
 
 Layout:
-    ┌─ CCDialog ────────────────────────────┐
-    │ 状态: 🧠 Thinking…                    │  ← phase_label(phase)
-    ├──────────────────────────────────────┤
-    │ (scroll: claude output, ANSI-stripped)│
-    ├──────────────────────────────────────┤
-    │ [input line____________________] [发送]│
-    └──────────────────────────────────────┘
+    ┌─ CCDialog ────────────────────────────────────────┐
+    │ 状态: ❓ Asking…                                  │  ← phase_label(phase)
+    ├───────────────────────────────────────────────────┤
+    │ (scroll: claude output, ANSI-stripped)            │
+    ├───────────────────────────────────────────────────┤
+    │ 请选择： (only when CCDialog.set_options called)   │
+    │ [选项A] [选项B] [选项C]                            │
+    ├───────────────────────────────────────────────────┤
+    │ [input line________________________] [发送]       │
+    └───────────────────────────────────────────────────┘
 
 Public API:
-    dlg = CCDialog(runner, on_close, parent=None)
+    dlg = CCDialog(runner, on_close, on_user_send, parent=None)
     dlg.show()
     dlg.handle_event(raw_event)            ← _cc_poll calls per event
     dlg.set_status_phase(phase)            ← _cc_poll calls for status bar
+    dlg.set_options(options, raw_options, on_choose)
+                                            ← _handle_question for choice
+    dlg.clear_options()                    ← after on_choose or handled
 
-Design points (dev-doc/20 §3.10):
-  - Phase computation is NOT done here — main.py is the single authority
-    calling set_status_phase(phase).  Avoids double-dispatch (self-review #8).
-  - content_block_delta is handled so users see real-time typing
-    (self-review #E).
-  - ANSI escape codes are stripped for display (regex on CSI sequences).
-  - closeEvent returns None explicitly to satisfy PyQt6 sip void contract
-    (see aemeath-4-bug-batch memory).
+dev-doc/21: choices used to be a separate modal popup (`ask_choice`)
+which hid the dialog underneath.  Inline mode keeps the conversation
+visible and shows all options at once — better UX for fast turn-around.
 """
 from __future__ import annotations
 import re
@@ -56,12 +57,16 @@ def _strip_ansi(text: str) -> str:
 
 class CCDialog(QDialog):
     def __init__(self, runner, on_close: Optional[Callable[[], None]] = None,
+                 on_user_send: Optional[Callable[[], None]] = None,
                  parent=None):
         super().__init__(parent)
         self.setWindowTitle("Claude Code 任务")
         self.resize(720, 520)
         self._runner = runner
         self._on_close = on_close
+        # dev-doc/21: hook fired right before stdin.write so the
+        # orchestrator can release the CliScreenRotator's "asking" pin.
+        self._on_user_send = on_user_send
 
         v = QVBoxLayout(self)
         # Top: status.  Phase key is a NAME (see event_mapper.phase_label).
@@ -92,14 +97,19 @@ class CCDialog(QDialog):
             return
         self._input.clear()
         self._append_user(text)
+        # dev-doc/21: fire hook BEFORE writing stdin so the orchestrator
+        # can reset the asking-pin exactly when the user actually replies.
+        if self._on_user_send is not None:
+            self._on_user_send()
         self._runner.write(text)
 
     def _append_user(self, text: str) -> None:
-        # Use a distinct colour for the user echo so users can scan their
-        # input vs claude's output.
+        # User input — bold + pure black on the (assumed white) background
+        # so it pops out vs. claude's reply.
         safe = (text.replace('&', '&amp;').replace('<', '&lt;')
                     .replace('>', '&gt;'))
-        self._text.append(f'<div style="color:#888; margin: 4px 0;">'
+        self._text.append(f'<div style="color:#000; font-weight:bold; '
+                          f'margin: 4px 0;">'
                           f'&gt; {safe}</div>')
 
     def _append_assistant(self, text: str) -> None:
@@ -107,7 +117,22 @@ class CCDialog(QDialog):
         safe = (cleaned.replace('&', '&amp;').replace('<', '&lt;')
                        .replace('>', '&gt;'))
         if safe.strip():
-            self._text.append(f'<pre style="color:#ddd; '
+            # Agent reply — dark grey (#222) for high readability against
+            # a white background.  user may swap to a coloured palette via
+            # the user choice in dev-doc/21 if prefered.
+            self._text.append(f'<pre style="color:#222; '
+                              f'white-space: pre-wrap; '
+                              f'margin: 2px 0;">{safe}</pre>')
+
+    def _append_thinking(self, text: str) -> None:
+        """Internal CC thinking-state text — light grey so it visually
+        recedes vs. user input (bold black) and agent reply (dark grey)."""
+        cleaned = _strip_ansi(text)
+        safe = (cleaned.replace('&', '&amp;').replace('<', '&lt;')
+                       .replace('>', '&gt;'))
+        if safe.strip():
+            self._text.append(f'<pre style="color:#888; '
+                              f'font-style: italic; '
                               f'white-space: pre-wrap; '
                               f'margin: 2px 0;">{safe}</pre>')
 
@@ -140,14 +165,25 @@ class CCDialog(QDialog):
 
         if t in ("assistant", "result"):
             data = raw.get("data") or {}
-            text = data.get("text") or data.get("message") or ""
-            if isinstance(text, str):
-                self._append_assistant(text)
-            elif isinstance(text, list):
-                for block in text:
+            # CC stream-json assistant event shape:
+            #   {"type": "assistant",
+            #    "message": {"role": "assistant",
+            #                "content": [{"type": "text", "text": "..."}]}}
+            # `data.get("message")` is a dict, not str/list, so we have
+            # to peek inside manually.
+            text_field = data.get("text")
+            if isinstance(text_field, str):
+                self._append_assistant(text_field)
+                return
+            msg = data.get("message") or {}
+            content = msg.get("content")
+            if isinstance(content, list):
+                for block in content:
                     if (isinstance(block, dict)
                             and block.get("type") == "text"):
                         self._append_assistant(block.get("text", ""))
+            elif isinstance(content, str):
+                self._append_assistant(content)
             return
 
         if t == "stdout_text":
@@ -167,11 +203,24 @@ class CCDialog(QDialog):
             self._text.append(f'<i style="color:{color}">[exit {code}]</i>')
 
     def set_status_phase(self, phase: str) -> None:
-        """Update the status bar with the phase label.
+        """Update the status bar + input placeholder per phase.
 
         `phase` is the phase NAME key from phase_for(...) — NOT a filename.
+        dev-doc/21 option-C: when CC emits `<AskUserQuestion>` or
+        equivalent prompt, we hint at the user to type an option label
+        (A/B/1/2/yes/...) so CC still gets a parseable answer.
         """
         self._status_label.setText(f"状态: {phase_label(phase)}")
+        # Per-phase placeholder so the user knows what to type.
+        placeholders = {
+            "default":  "输入指令或回复…（Enter 发送）",
+            "thinking": "CC 正在思考中…可继续输入下一条",
+            "asking":   "📝 CC 列出选项 — 请回复 (A / B / 1 / 2 / 是 / 否)",
+            "error":    "⚠ CC 出错 — 等回复或重新输入",
+        }
+        ph = placeholders.get(phase)
+        if ph is not None:
+            self._input.setPlaceholderText(ph)
 
     # ---- close lifecycle --------------------------------------------
 

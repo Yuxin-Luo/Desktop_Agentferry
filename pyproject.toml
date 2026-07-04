@@ -5,9 +5,37 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aemeath"
 version = "0.1.0"
-description = "Linux desktop pet Aemeath"
+description = "Linux desktop pet Aemeath — drives Claude Code via stream-json, with built-in safe-zone whitelist and a stateful 4-screen pet UI"
+readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }
+keywords = [
+    "desktop-pet",
+    "claude-code",
+    "ai",
+    "pyqt6",
+    "linux",
+    "wayland",
+    "x11",
+    "gpl",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Utilities",
+    "Typing :: Typed",
+]
+authors = [
+    { name = "Aemeath Contributors" },
+]
 dependencies = [
     "PyQt6>=6.6",
     "anthropic>=0.40",
@@ -18,10 +46,20 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-qt>=4.2",
+    "pytest-forked>=1.6",
+    "isort>=5.13",
+    "flake8>=7.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/Yuxin-Luo/Desktop_Agentferry"
+Documentation = "https://github.com/Yuxin-Luo/Desktop_Agentferry/blob/main/README.md"
+Source = "https://github.com/Yuxin-Luo/Desktop_Agentferry"
+Issues = "https://github.com/Yuxin-Luo/Desktop_Agentferry/issues"
+Changelog = "https://github.com/Yuxin-Luo/Desktop_Agentferry/blob/main/CHANGELOG.md"
+
 [project.scripts]
-aemeath = "aemeath:run"
+aemeath = "aemeath.main:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -33,3 +71,17 @@ package-dir = {"" = "src"}
 addopts = "-ra -q"
 testpaths = ["tests"]
 qt_api = "pyqt6"
+markers = [
+    "integration: end-to-end tests requiring PyQt6 fixtures",
+    "skip(reason): skip a test; primarily for deprecated xterm-watcher paths",
+]
+
+[tool.flake8]
+max-line-length = 100
+exclude = ["Reference/", ".git", "__pycache__", "build", "dist"]
+extend-ignore = ["E501", "W503"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+known_first_party = ["aemeath", "pet", "chat", "cli", "llm", "config", "utils"]

@@ -77,6 +77,14 @@ class PetWindow(QMainWindow):
             self.label.resize(target)
             self.resize(target)
             self._base_size = target
+        # Diagnostic: log every GIF swap
+        from pathlib import Path as _P
+        fname = _P(self._movie.fileName()).name if self._movie.fileName() else "(empty)"
+        import traceback
+        _tb = traceback.format_stack(limit=3)[:-1]
+        print(f"[PetWindow._swap_to_movie] -> {fname} | state={self._state.value} | call_chain:")
+        for line in _tb:
+            print(f"  {line.rstrip()}")
         self._movie.start()
 
     def set_state(self, s: PetState):

@@ -47,11 +47,23 @@ class ClaudeCodeRunner(CLIRunner):
     def _build_cmd(self) -> list[str]:
         # dev-doc/20 §3.3: --input-format stream-json 让 stdin 也走 JSON 协议，
         # 这样我们能用 makocode 同款 user message 格式回写权限答案。
+        # dev-doc/21: --append-system-prompt-file 把 aemeath-CC 的输出协议
+        # 约定注入 CC：选项列表格式 / 等待用户回复信号。
         cmd = [self.BIN,
                "--output-format", "stream-json",
                "--input-format", "stream-json",
                "--verbose",
                "--permission-mode", "default"]
+        # Locate the protocol prompt (relative to package root).  This
+        # teaches CC our text output conventions so phase_for_text() can
+        # reliably detect option lists / error patterns.
+        from pathlib import Path as _P
+        # src/cli/runner.py → ../../assets/ameath/prompts/cc_protocol.md
+        prompt_file = (_P(__file__).resolve().parents[2]
+                       / "assets" / "ameath" / "prompts"
+                       / "cc_protocol.md")
+        if prompt_file.is_file():
+            cmd += ["--append-system-prompt-file", str(prompt_file)]
         if self.mode == "print":
             cmd += ["--print", self.prompt]
         return cmd
