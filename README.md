@@ -77,7 +77,8 @@ Look how it behaves:
 > tracked — see [`.gitignore`](.gitignore) — and the long-form version
 > lives on Bilibili:
 
-🎬 **[分享视频 / Long-form walk-through (Bilibili)](https://www.bilibili.com/video/BV12rcMznEcG/)** — _placeholder, will be replaced with our own demo after the official release_
+🎬 **[主参考视频 / Long-form walk-through (Bilibili)](https://www.bilibili.com/video/BV12rcMznEcG/)— [我的分享视频 / My Aemeath——linux 爱弥斯桌宠 代码开源(Bilibili)] https://www.bilibili.com/video/BV1N6MK6UEFQ/** 
+     
 
 What the pet **does** step by step (you'll see it in 30 seconds with
 `just run`):
