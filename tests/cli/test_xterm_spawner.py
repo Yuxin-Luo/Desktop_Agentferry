@@ -52,7 +52,8 @@ def test_xterm_spawn_invokes_with_title_and_claude(tmp_path, monkeypatch):
     cmd = args[0]
     assert cmd[0] == "xterm"
     assert "-T" in cmd and "aemeath-claude" in cmd
-    assert "--title" in cmd
+    assert "-title" in cmd, "xterm rejects --title (GNU long-form); must be -title single dash"
+    assert "--title" not in cmd
     assert "-e" in cmd
     assert "claude" in cmd
     assert kwargs.get("cwd") == str(tmp_path)

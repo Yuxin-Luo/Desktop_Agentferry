@@ -55,14 +55,15 @@ class XtermSpawner:
         if not self._have("xdotool"):
             raise RuntimeError("xdotool not found; install xdotool")
 
-        # -T sets WM_NAME (initial); --title sets _NET_WM_NAME (preferred by
-        # modern WMs).  Both flags so title is findable either way.
-        # -e claude --continue: keep Claude Code session across invocations.
-        # Fall back to bare `claude` if --continue isn't supported.
+        # -T sets WM_NAME (legacy); -title sets _NET_WM_NAME (preferred by
+        # modern WMs and what `xdotool search --name` reads).  xterm XTerm(372)
+        # does NOT accept `--title` (GNU double-dash long form) — only `-title`
+        # single dash.  Bug 2026-07-04: --title made xterm exit with
+        # "bad command line option" before mapping a window.
         cmd = [
             "xterm",
             "-T", self.title,
-            "--title", self.title,
+            "-title", self.title,
             "-e", "claude",
         ]
         env = os.environ.copy()  # ANTHROPIC_* already in env from outer shell
