@@ -84,6 +84,10 @@ class VoicePlayer:
                     self._player = None
                     return None
                 p.setAudioOutput(QAudioOutput())
+                # CRITICAL: keep a Python reference.  Without this, `p` is
+                # garbage-collected immediately, Qt destroys the C++ player
+                # and `play()` is a silent no-op (no audio, no error).
+                self._player = p
             if self._player is not None and self._player.audioOutput() is not None:
                 self._player.audioOutput().setVolume(self.volume_pct / 100.0)
         return self._player
@@ -172,6 +176,8 @@ class MusicPlayer:
                     self._player = None  # audio backend unavailable
                     return self._player
                 p.setAudioOutput(QAudioOutput())
+                # CRITICAL: keep a Python reference (see VoicePlayer._mk_player).
+                self._player = p
             if self._player is not None and self._player.audioOutput() is not None:
                 self._player.audioOutput().setVolume(self.volume_pct / 100.0)
         return self._player

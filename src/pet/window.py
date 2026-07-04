@@ -1,9 +1,13 @@
 from __future__ import annotations
+from typing import Optional
 from PyQt6.QtCore import Qt, QPoint, QTimer
 from PyQt6.QtGui import QMovie
 from PyQt6.QtWidgets import QLabel, QMainWindow
 from .state_machine import PetState
-from .animation_player import gif_for_state, gif_for_idle_variant, gif_for_drag
+from .animation_player import (
+    gif_for_state, gif_for_idle_variant, gif_for_drag, gif_for_action,
+    ACTION_FILES,
+)
 
 
 class PetWindow(QMainWindow):
@@ -17,6 +21,9 @@ class PetWindow(QMainWindow):
         # When True, the current GIF is drag.gif regardless of state.
         # Cleared on mouseRelease; drag overrides any state-driven swap.
         self._dragging_visual = False
+        # Single-shot timer used by play_action() to auto-revert the
+        # GIF override.  Lazily created on first play_action().
+        self._play_action_timer: Optional[QTimer] = None
 
         self.label = QLabel(self)
         self.setCentralWidget(self.label)
@@ -75,6 +82,31 @@ class PetWindow(QMainWindow):
         else:
             # Revert to whatever the current state dictates.
             self._swap_to_movie(gif_for_state(self._state))
+
+    def play_action(self, name: str, duration_s: int = 8) -> None:
+        """One-shot override: switch GIF to `name` for `duration_s`,
+        then revert to the current state's GIF.
+
+        Driven by the right-click '🎬 动作' submenu (dev-doc/12).  Does
+        NOT change the underlying PetState — the revert restores
+        whichever GIF set_state() would normally render for self._state.
+        """
+        if name not in ACTION_FILES:
+            return
+        self._swap_to_movie(gif_for_action(name))
+        if self._play_action_timer is None:
+            self._play_action_timer = QTimer()
+            self._play_action_timer.setSingleShot(True)
+            self._play_action_timer.timeout.connect(self._revert_play_action)
+        self._play_action_timer.start(duration_s * 1000)
+
+    def _revert_play_action(self) -> None:
+        """Restore the current state's GIF after a play_action() timeout."""
+        # set_state re-applies the right GIF (set_state short-circuits if
+        # s == self._state, so call set_state with current; bypass via
+        # _swap_to_movie + _state_changed_cb for a guaranteed replay).
+        self._swap_to_movie(gif_for_state(self._state))
+        self._state_changed_cb(self._state)
 
     def state(self) -> PetState:
         return self._state

@@ -18,11 +18,24 @@ class MusicTimer:
                  interval_min: int = 5):
         self._state = current_state_provider
         self._play = play_cb
-        self.interval_min = max(1, int(interval_min))
+        self._interval_min = max(1, int(interval_min))
         self._timer = QTimer()
         self._timer.setSingleShot(True)
-        self._timer.setInterval(self.interval_min * 60 * 1000)
+        self._timer.setInterval(self._interval_min * 60 * 1000)
         self._timer.timeout.connect(self._on_fire)
+
+    @property
+    def interval_min(self) -> int:
+        return self._interval_min
+
+    @interval_min.setter
+    def interval_min(self, v: int) -> None:
+        """Live-update the interval.  Restarts the timer if it was
+        running so the new countdown starts from "now"."""
+        self._interval_min = max(1, int(v))
+        self._timer.setInterval(self._interval_min * 60 * 1000)
+        if self._timer.isActive():
+            self._timer.start()  # restart countdown with new interval
 
     def on_state_changed(self, s: PetState) -> None:
         if s == PetState.IDLE:

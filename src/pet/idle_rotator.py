@@ -26,11 +26,25 @@ class IdleRotator:
                  interval_s: int = 15):
         self._state = current_state_provider
         self._set_variant = set_variant_cb
-        self.interval_s = max(1, int(interval_s))
+        self._interval_s = max(1, int(interval_s))
         self._index = 0
         self._timer = QTimer()
-        self._timer.setInterval(self.interval_s * 1000)
+        self._timer.setInterval(self._interval_s * 1000)
         self._timer.timeout.connect(self._on_tick)
+
+    @property
+    def interval_s(self) -> int:
+        return self._interval_s
+
+    @interval_s.setter
+    def interval_s(self, v: int) -> None:
+        """Live-update the rotation interval.  Restarts the timer if it
+        was running so the new interval takes effect immediately."""
+        self._interval_s = max(1, int(v))
+        self._timer.setInterval(self._interval_s * 1000)
+        if self._timer.isActive():
+            # restart to apply new interval from "now"
+            self._timer.start()
 
     def on_state_changed(self, s: PetState) -> None:
         """Hook this into the same callback that updates the window."""

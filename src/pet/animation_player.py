@@ -31,6 +31,18 @@ STATE_GIFS: dict[PetState, str] = {
 }
 
 
+# Action name (str) → GIF file basename.  Used by both the state machine
+# mapping and the right-click "🎬 动作" submenu.
+ACTION_FILES: dict[str, str] = {
+    "idle1":  "idle1.gif",
+    "idle2":  "idle2.gif",
+    "idle3":  "idle3.gif",
+    "idle4":  "idle4.gif",
+    "drag":   "drag.gif",
+    "ameath": "ameath.gif",
+}
+
+
 # Idle has 4 variants; we use idle1..idle4.gif.  Index 0 → idle1, etc.
 IDLE_VARIANT_FILES = ["idle1.gif", "idle2.gif", "idle3.gif", "idle4.gif"]
 DRAG_FILE = "drag.gif"
@@ -63,6 +75,15 @@ def gif_for_idle_variant(idx: int) -> QMovie:
 
 def gif_for_drag() -> QMovie:
     return _safe_load(DRAG_FILE)
+
+
+def gif_for_action(name: str) -> QMovie:
+    """Resolve an ACTION_FILES name to a QMovie.
+
+    Used by PetWindow.play_action() for the right-click '🎬 动作' menu.
+    Unknown names fall back to idle1.
+    """
+    return _safe_load(ACTION_FILES.get(name, IDLE_VARIANT_FILES[0]))
 
 
 # Public alias preserved for backwards compatibility with existing tests.

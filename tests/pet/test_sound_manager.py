@@ -38,11 +38,21 @@ def test_voice_player_init_no_assets_does_not_raise(tmp_path):
     assert vp.play_for_action("idle1") is None
 
 
+def _noaudio_factory():
+    """Returns a MagicMock mimicking QMediaPlayer just enough for
+    setSource/stop/play; avoids the offscreen-mode hang of a real
+    QMediaPlayer.play() in test environments."""
+    from unittest.mock import MagicMock
+    p = MagicMock()
+    p.audioOutput.return_value = type("AO", (), {"setVolume": lambda self, v: None})()
+    return p
+
+
 def test_voice_player_returns_real_path_when_action_has_assets():
-    """Real QMediaPlayer needs a QApplication instance; this test mints one."""
-    from PyQt6.QtWidgets import QApplication
-    QApplication.instance() or QApplication([])
-    vp = VoicePlayer(voice_dir=VOICE_DIR)
+    """Verify VoicePlayer.play_for_action picks a real wav on disk for
+    an action whose assets exist.  Uses _noaudio_factory to bypass
+    offscreen FFmpeg hang on real QMediaPlayer.play()."""
+    vp = VoicePlayer(voice_dir=VOICE_DIR, player_factory=_noaudio_factory)
     p = vp.play_for_action("idle1")
     assert p is not None
     assert p.exists()
@@ -53,8 +63,7 @@ def test_voice_player_returns_real_path_when_action_has_assets():
 def test_voice_player_recorded_when_real_assets(tmp_path, monkeypatch):
     """When the real voice dir is used and action resolves, _play is
     called with the chosen file path."""
-    monkeypatch.setattr(VoicePlayer, "_play", lambda self, p: None)
-    vp = VoicePlayer(voice_dir=VOICE_DIR)
+    vp = VoicePlayer(voice_dir=VOICE_DIR, player_factory=_noaudio_factory)
     captured = []
     monkeypatch.setattr(vp, "_play", lambda p: captured.append(p))
     out = vp.play_for_action("drag")
@@ -63,7 +72,7 @@ def test_voice_player_recorded_when_real_assets(tmp_path, monkeypatch):
 
 
 def test_voice_player_mute_short_circuits():
-    vp = VoicePlayer(voice_dir=VOICE_DIR)
+    vp = VoicePlayer(voice_dir=VOICE_DIR, player_factory=_noaudio_factory)
     captured = []
     vp._play = lambda p: captured.append(p)
     vp.set_enabled(False)
@@ -72,19 +81,16 @@ def test_voice_player_mute_short_circuits():
 
 
 def test_voice_player_returns_none_for_unknown_action():
-    vp = VoicePlayer(voice_dir=VOICE_DIR)
+    vp = VoicePlayer(voice_dir=VOICE_DIR, player_factory=_noaudio_factory)
     assert vp.play_for_action("bogus_state") is None
 
 
 def test_voice_player_avoids_three_consecutive_same():
     """If the action has 2+ wavs and we force first pick to repeat,
     the third call must pick something else."""
-    vp = VoicePlayer(voice_dir=VOICE_DIR)
+    vp = VoicePlayer(voice_dir=VOICE_DIR, player_factory=_noaudio_factory)
     captured = []
     vp._play = lambda p: captured.append(p)
-
-    # Force deterministic picks: every call returns the first wav.
-    real_choice = __import__("random").choice
 
     def only_first(seq):
         return seq[0]
@@ -103,14 +109,13 @@ def test_voice_player_avoids_three_consecutive_same():
 # ---- MusicPlayer -----------------------------------------------------------
 
 def test_music_player_init_no_assets_does_not_raise(tmp_path):
-    mp = MusicPlayer(music_dir=tmp_path)
+    mp = MusicPlayer(music_dir=tmp_path, player_factory=_noaudio_factory)
     assert mp.tracks_available() == []
     assert mp.play_random_now() is None
 
 
 def test_music_player_picks_one_of_available_tracks(monkeypatch):
-    monkeypatch.setattr(MusicPlayer, "_play", lambda self, p: None)
-    mp = MusicPlayer(music_dir=MUSIC_DIR)
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
     assert len(mp.tracks_available()) >= 1
     picked = mp.play_random_now()
     assert picked is not None
@@ -118,8 +123,7 @@ def test_music_player_picks_one_of_available_tracks(monkeypatch):
 
 
 def test_music_player_disabled_no_op(monkeypatch):
-    monkeypatch.setattr(MusicPlayer, "_play", lambda self, p: None)
-    mp = MusicPlayer(music_dir=MUSIC_DIR)
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
     captured = []
     mp._play = lambda p: captured.append(p)
     mp.set_enabled(False)
@@ -128,8 +132,7 @@ def test_music_player_disabled_no_op(monkeypatch):
 
 
 def test_music_player_avoids_immediate_repeat(monkeypatch):
-    monkeypatch.setattr(MusicPlayer, "_play", lambda self, p: None)
-    mp = MusicPlayer(music_dir=MUSIC_DIR)
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
     captured = []
     mp._play = lambda p: captured.append(p)
     if len(mp.tracks_available()) < 2:

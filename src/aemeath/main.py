@@ -107,7 +107,7 @@ class Orchestrator:
         return p.read_text() if p.exists() else "# 桌宠人设\n## 基本\n- 名字: Aemeath\n"
 
     def _wire_menu(self):
-        menu = build_pet_menu(on_action=self._on_menu_action)
+        menu = build_pet_menu(on_action=self._on_menu_action, settings=self.settings)
         # Monkey-patched QWidget event handler must return None (sip void contract);
         # see _install_hover_timer for the same safeguard.
         def _on_context_menu(ev):
@@ -130,6 +130,10 @@ class Orchestrator:
             from config.settings import save_settings
             save_settings(self.settings, self.settings_path)
             _log.info(f"voice muted={not new_state}")
+        elif key == "settings":
+            self._open_settings_dialog()
+        elif key.startswith("play:"):
+            self._play_action(key[len("play:"):])
         elif key == "view_log":
             self._open_log_viewer()
         elif key == "quit":
@@ -206,6 +210,34 @@ class Orchestrator:
         row.addWidget(btn_del)
         lay.addLayout(row)
         dlg.exec()
+
+    def _open_settings_dialog(self):
+        """Right-click '⚙ 设置' entry: live-tune idle rotation interval,
+        music interval, voice + music enable (dev-doc/12 §2)."""
+        from config.settings import save_settings
+        from pet.settings_dialog import open_settings_dialog
+
+        def _on_apply(new_sound):
+            # Live update without restart.
+            self.idle_rotator.interval_s = new_sound.idle_rotation_seconds
+            self.music_timer.interval_min = new_sound.music_interval_minutes
+            self.sound.mute_voice(not new_sound.voice_enabled)
+            self.sound.enable_music(new_sound.music_enabled)
+            save_settings(self.settings, self.settings_path)
+            _log.info(f"settings applied: {new_sound}")
+
+        open_settings_dialog(parent=self.window, settings=self.settings,
+                             on_apply=_on_apply)
+
+    def _play_action(self, name: str, duration_s: int = 8):
+        """Right-click '🎬 动作' submenu entry: show a one-shot GIF
+        override + matching voice (dev-doc/12 §3).  Reverts after 8s."""
+        from pet.animation_player import ACTION_FILES
+        if name not in ACTION_FILES:
+            return
+        self.window.play_action(name, duration_s=duration_s)
+        self.sound.play_voice_for_action(name)
+        _log.info(f"play_action: {name} for {duration_s}s")
 
     def _open_log_viewer(self):
         """Open chat_errors.log in a viewer (xdg-open or just log path popup)."""
@@ -314,11 +346,20 @@ class Orchestrator:
         if not self.title_watcher:
             return None
         s = self.title_watcher.current_state()
-        return {
-            PetState.CLI_THINKING: EVENT.CC_THINKING,
-            PetState.CLI_CELEBRATE: EVENT.CC_DONE,
-            PetState.CLI_ERROR: EVENT.CC_ERROR,
-        }.get(s)
+        if s is not None:
+            return {
+                PetState.CLI_THINKING: EVENT.CC_THINKING,
+                PetState.CLI_CELEBRATE: EVENT.CC_DONE,
+                PetState.CLI_ERROR: EVENT.CC_ERROR,
+            }.get(s)
+        # Title unreadable OR no regex match.  If the xterm process is
+        # gone, the user closed it externally (e.g. xterm window's own
+        # close button, or Ctrl-D out of claude).  Treat that as a
+        # successful CC_DONE so the pet transitions back to IDLE rather
+        # than sitting at CLI_THINKING for 60s.  See dev-doc/12 §1.
+        if self.xterm_spawner and not self.xterm_spawner.is_running():
+            return EVENT.CC_DONE
+        return None
 
     def _install_hover_timer(self):
         t = QTimer(self.window)
