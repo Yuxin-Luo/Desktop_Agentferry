@@ -1,7 +1,7 @@
-"""Tests for IdleRotator.
+"""Tests for IdleRotator (now drives a 6-action carousel).
 
 We do NOT drive QTimer with real time — instead we call
-`_on_tick()` directly to trigger the tick body.  QTimer.start()
+`_on_tick()` / `trigger()` directly to trigger the body.  QTimer.start()
 itself returns synchronously and we trust Qt to fire on_tick.
 """
 import os
@@ -11,7 +11,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 import pytest
 
-from pet.idle_rotator import IdleRotator
+from pet.idle_rotator import IdleRotator, ACTIONS, COUNT
 from pet.state_machine import PetState, PetStateMachine
 
 
@@ -26,7 +26,6 @@ def sm(app):
 
 
 def test_rotator_starts_on_idle(app, sm):
-    """When state is IDLE, IdleRotator should start its QTimer."""
     rotator = IdleRotator(current_state_provider=lambda: sm.state,
                          set_variant_cb=lambda i: None, interval_s=1)
     rotator.on_state_changed(PetState.IDLE)
@@ -42,21 +41,60 @@ def test_rotator_stops_outside_idle(app, sm):
     assert not rotator._timer.isActive()
 
 
-def test_rotator_cycles_through_variants(app, sm):
-    """Direct tick() invocation cycles idx 0→1→2→3→0."""
+def test_carousel_six_actions():
+    """IdleRotator now covers idle1..idle4 + drag + ameath (6 actions)."""
+    assert COUNT == 6
+    assert ACTIONS == ["idle1", "idle2", "idle3", "idle4", "drag", "ameath"]
+
+
+def test_rotator_cycles_through_six_actions(app, sm):
+    """Direct tick() cycles idx 0→1→2→3→4→5→0 (after the initial
+    on_state_changed(IDLE) fires set_variant(0))."""
+    captured = []
+    rotator = IdleRotator(current_state_provider=lambda: sm.state,
+                         set_variant_cb=captured.append, interval_s=60)
+    sm._state = PetState.IDLE
+    rotator.on_state_changed(PetState.IDLE)
+
+    # on_state_changed(IDLE) invokes cb(0) once.
+    assert captured == [0]
+
+    # Six ticks bring us back to index 0.
+    for _ in range(6):
+        rotator._on_tick()
+    assert captured == [0, 1, 2, 3, 4, 5, 0]
+    rotator.stop()
+
+
+def test_rotator_trigger_jumps_to_named_action(app, sm):
+    """trigger('ameath') jumps to that action and starts the timer."""
     rotator = IdleRotator(current_state_provider=lambda: sm.state,
                          set_variant_cb=lambda i: None, interval_s=60)
-    sm.on_event = lambda evt: sm._state if hasattr(sm, '_state') else PetState.IDLE
-    # Force state to IDLE without using on_event side-effects.
     sm._state = PetState.IDLE
-    rotator.on_state_changed(PetState.IDLE)  # resets idx=0 and starts timer
+    rotator.on_state_changed(PetState.IDLE)
+    rotator.stop()  # pause timer
 
     captured = []
     rotator._set_variant = lambda i: captured.append(i)  # type: ignore
 
-    for _ in range(4):
-        rotator._on_tick()
-    assert captured == [1, 2, 3, 0]
+    rotator.trigger("ameath")
+    assert captured == [ACTIONS.index("ameath")]
+    assert rotator._timer.isActive()
+    assert rotator.current_name == "ameath"
+    rotator.stop()
+
+
+def test_rotator_trigger_unknown_advances_by_one(app, sm):
+    """Unknown name → fall back to +1 advance."""
+    rotator = IdleRotator(current_state_provider=lambda: sm.state,
+                         set_variant_cb=lambda i: None, interval_s=60)
+    sm._state = PetState.IDLE
+    rotator.on_state_changed(PetState.IDLE)
+    captured = []
+    rotator._set_variant = lambda i: captured.append(i)  # type: ignore
+
+    rotator.trigger("nonsense_action")
+    assert captured == [1]
     rotator.stop()
 
 
@@ -72,22 +110,19 @@ def test_rotator_resets_to_zero_on_re_enter_idle(app, sm):
     rotator.on_state_changed(PetState.CHAT_ACTIVE)
     sm._state = PetState.IDLE
     rotator.on_state_changed(PetState.IDLE)
-    # Re-entering IDLE must reset index → callback gets 0.
     assert captured == [0]
     rotator.stop()
 
 
 def test_rotator_tick_no_op_when_state_left_during_tick(app, sm):
-    """If SM state changed between timer.start and tick, tick is no-op."""
     rotator = IdleRotator(current_state_provider=lambda: sm.state,
                          set_variant_cb=lambda i: None, interval_s=60)
     sm._state = PetState.IDLE
     rotator.on_state_changed(PetState.IDLE)
-    # simulate leaving IDLE between timer.fire and tick body
     sm._state = PetState.CLI_THINKING
     rotator._index = 2
     captured = []
     rotator._set_variant = lambda i: captured.append(i)  # type: ignore
     rotator._on_tick()
-    assert captured == []  # no variant change fired
+    assert captured == []
     rotator.stop()

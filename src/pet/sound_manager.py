@@ -1,16 +1,20 @@
 """SoundManager — voice (short WAVs) + music (mp3) playback.
 
-Design (dev-doc/11-design-sound-and-actions-2026-07-04.md §2.1):
+Design (dev-doc/11-design-sound-and-actions-2026-07-04.md §2.1,
+         dev-doc/13-fix-sound-still-silent-2026-07-04.md §2):
 - One PyQt6 QMediaPlayer + QAudioOutput per player.  Both voice and
-  music use Qt's built-in FFmpeg backend (verified importable: 2026-07-04).
+  music use Qt's built-in FFmpeg backend.
+- BOTH the QMediaPlayer AND the QAudioOutput must be held by Python
+  attributes, else Python GC will destroy the QAudioOutput between
+  `_mk_player()` returning and `_play()` calling `setSource`.  Same
+  root cause as Issue 4 / dev-doc/12 §4, except the AudioOutput
+  variant escaped the previous fix.
 - Voice playback is one-shot: after `play_for_action()` we let the
-  player run to completion (or stop on next call).  QMediaPlayer keeps
-  ownership of the audio thread; no Python-side threading required.
-- Music is also one-shot: `play_random_now()` picks one mp3, plays it
-  through, then sits idle.  No background loop.
-
-Tests substitute `player_factory` so they can drive playback without
-real QMediaPlayer instances.
+  player run to completion (or stop on next call).
+- Music is also one-shot: `play_random_now()` picks one mp3 and
+  plays it through, then sits idle.
+- Tests substitute `player_factory` so they can drive playback without
+  real QMediaPlayer instances.
 """
 from __future__ import annotations
 import random
@@ -18,7 +22,11 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from PyQt6.QtCore import QUrl
-from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
+
+from utils.log import get_logger
+
+_log = get_logger("aemeath.sound")
 
 
 # Pair each pet action / state with one or more voice WAVs.
@@ -72,6 +80,7 @@ class VoicePlayer:
         # touch play_for_action; lazy-create so import is cheap.
         self._player_factory = player_factory
         self._player: Optional[QMediaPlayer] = None
+        self._audio_output: Optional[QAudioOutput] = None
 
     def _mk_player(self) -> Optional[QMediaPlayer]:
         if self._player is None:
@@ -83,13 +92,24 @@ class VoicePlayer:
                     # Audio backend unavailable (headless / no PulseAudio).
                     self._player = None
                     return None
-                p.setAudioOutput(QAudioOutput())
-                # CRITICAL: keep a Python reference.  Without this, `p` is
-                # garbage-collected immediately, Qt destroys the C++ player
-                # and `play()` is a silent no-op (no audio, no error).
+                # CRITICAL: keep QAudioOutput as a self attribute.
+                # Without this the AudioOutput is GC'd between
+                # setAudioOutput() and play(), and Qt destroys the
+                # underlying device too.  Same root cause as Issue 4
+                # but for QAudioOutput (dev-doc/13 §2).
+                self._audio_output = QAudioOutput()
+                p.setAudioOutput(self._audio_output)
                 self._player = p
-            if self._player is not None and self._player.audioOutput() is not None:
-                self._player.audioOutput().setVolume(self.volume_pct / 100.0)
+                # Log which device we connected to so user can debug if
+                # audio goes to the wrong sink (HDMI / headphone / etc.).
+                dev = QMediaDevices.defaultAudioOutput()
+                if dev.isNull():
+                    _log.warning("audio: no default audio output device")
+                else:
+                    _log.info(f"audio device: {dev.description()!r}")
+            if self._audio_output is not None:
+                self._audio_output.setVolume(self.volume_pct / 100.0)
+                self._audio_output.setMuted(False)
         return self._player
 
     def set_enabled(self, on: bool) -> None:
@@ -100,8 +120,8 @@ class VoicePlayer:
     def set_volume(self, pct: int) -> None:
         pct = max(0, min(100, pct))
         self.volume_pct = pct
-        if self._player is not None and self._player.audioOutput() is not None:
-            self._player.audioOutput().setVolume(pct / 100.0)
+        if self._audio_output is not None:
+            self._audio_output.setVolume(pct / 100.0)
 
     def play_for_action(self, action: str) -> Optional[Path]:
         """Pick a WAV from VOICE_BY_ACTION[action] and play it.
@@ -161,6 +181,7 @@ class MusicPlayer:
         self.volume_pct = 60
         self._player_factory = player_factory
         self._player: Optional[QMediaPlayer] = None
+        self._audio_output: Optional[QAudioOutput] = None
 
     def tracks_available(self) -> List[Path]:
         """Public helper for tests + future 'import more' UI."""
@@ -175,11 +196,18 @@ class MusicPlayer:
                 if p is None:
                     self._player = None  # audio backend unavailable
                     return self._player
-                p.setAudioOutput(QAudioOutput())
-                # CRITICAL: keep a Python reference (see VoicePlayer._mk_player).
+                # CRITICAL: keep QAudioOutput alive too — see dev-doc/13 §2.
+                self._audio_output = QAudioOutput()
+                p.setAudioOutput(self._audio_output)
                 self._player = p
-            if self._player is not None and self._player.audioOutput() is not None:
-                self._player.audioOutput().setVolume(self.volume_pct / 100.0)
+                dev = QMediaDevices.defaultAudioOutput()
+                if dev.isNull():
+                    _log.warning("audio: no default audio output device")
+                else:
+                    _log.info(f"audio device: {dev.description()!r}")
+            if self._audio_output is not None:
+                self._audio_output.setVolume(self.volume_pct / 100.0)
+                self._audio_output.setMuted(False)
         return self._player
 
     def set_enabled(self, on: bool) -> None:
@@ -190,8 +218,8 @@ class MusicPlayer:
     def set_volume(self, pct: int) -> None:
         pct = max(0, min(100, pct))
         self.volume_pct = pct
-        if self._player is not None and self._player.audioOutput() is not None:
-            self._player.audioOutput().setVolume(pct / 100.0)
+        if self._player is not None and self._audio_output is not None:
+            self._audio_output.setVolume(pct / 100.0)
 
     def play_random_now(self) -> Optional[Path]:
         if not self.enabled or not self._tracks:

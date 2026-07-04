@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
     QSpinBox, QVBoxLayout, QWidget,
 )
 
-from config.settings import AppSettings
+from config.settings import AppSettings, Sound
 
 
 # Hard limits per user direction (2026-07-04):
@@ -42,8 +42,8 @@ def open_settings_dialog(
     dlg.resize(380, 220)
 
     # Working copy so we don't mutate until user clicks OK.
-    new_sound = AppSettings.Sound(**{f: getattr(settings.sound, f)
-                                     for f in settings.sound.__dataclass_fields__})
+    new_sound = Sound(**{f: getattr(settings.sound, f)
+                          for f in settings.sound.__dataclass_fields__})
 
     idle_spin = QSpinBox(dlg)
     idle_spin.setRange(IDLE_ROT_MIN_S, IDLE_ROT_MAX_S)

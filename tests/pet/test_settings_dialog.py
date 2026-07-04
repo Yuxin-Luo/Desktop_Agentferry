@@ -65,3 +65,48 @@ def test_settings_dialog_constants_in_supported_range():
     assert IDLE_ROT_MAX_S == 180
     assert MUSIC_INT_MIN_MIN == 1
     assert MUSIC_INT_MAX_MIN == 30
+
+
+def test_sound_class_is_module_level_importable():
+    """Regression 2026-07-04: settings_dialog crashed with
+    'AppSettings.Sound' AttributeError because Sound is module-level,
+    not nested under AppSettings."""
+    from config.settings import Sound, AppSettings
+    assert Sound is not AppSettings
+    # Smoke: instantiate a Sound and confirm it has the right fields
+    s = Sound()
+    assert hasattr(s, "voice_enabled")
+    assert hasattr(s, "music_enabled")
+    assert hasattr(s, "idle_rotation_seconds")
+    assert hasattr(s, "music_interval_minutes")
+
+
+def test_music_timer_on_ameath_callback_fires_on_play(app):
+    """MusicTimer.on_fire calls on_ameath_cb in addition to play_cb
+    (Issue 3 / dev-doc/13 §4)."""
+    from pet.music_timer import MusicTimer
+
+    played = []
+    ameath_calls = []
+    timer = MusicTimer(
+        current_state_provider=lambda: PetState.IDLE,
+        play_cb=lambda: played.append(1),
+        interval_min=5,
+        on_ameath_cb=lambda: ameath_calls.append(1),
+    )
+    timer._state = lambda: PetState.IDLE
+    timer._on_fire()
+    assert played == [1]
+    assert ameath_calls == [1]  # <-- the bug fix
+
+
+def test_music_timer_on_ameath_callback_none_when_omitted(app):
+    """Default behaviour: on_ameath_cb is optional; missing → no ameath call."""
+    from pet.music_timer import MusicTimer
+    timer = MusicTimer(
+        current_state_provider=lambda: PetState.IDLE,
+        play_cb=lambda: None,
+    )
+    timer._state = lambda: PetState.IDLE
+    # Must not raise even though on_ameath is None.
+    timer._on_fire()

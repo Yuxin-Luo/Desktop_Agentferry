@@ -1,13 +1,34 @@
 from __future__ import annotations
 from typing import Optional
-from PyQt6.QtCore import Qt, QPoint, QTimer
+
+from PyQt6.QtCore import Qt, QPoint, QSize, QTimer
 from PyQt6.QtGui import QMovie
 from PyQt6.QtWidgets import QLabel, QMainWindow
+
 from .state_machine import PetState
 from .animation_player import (
     gif_for_state, gif_for_idle_variant, gif_for_drag, gif_for_action,
     ACTION_FILES,
 )
+
+
+# All GIFs are scaled to fit within MAX_GIF_PX (largest dimension).
+# ameath.gif source is 1000×1000 (dev-doc/11 §2.2); smaller GIFs are
+# 200~400px.  Cap at 240 so the pet stays compact regardless of source
+# size (Issue 4 / dev-doc/13 §1).
+MAX_GIF_PX = 240
+
+
+def _clamp_size(natural: QSize, cap: int = MAX_GIF_PX) -> QSize:
+    """Scale `natural` down to fit within `cap` (largest dimension),
+    preserving aspect ratio.  Empty / zero sizes fall back to cap×cap."""
+    if not natural.isValid() or natural.width() <= 0 or natural.height() <= 0:
+        return QSize(cap, cap)
+    m = max(natural.width(), natural.height())
+    if m <= cap:
+        return natural
+    scale = cap / m
+    return QSize(int(natural.width() * scale), int(natural.height() * scale))
 
 
 class PetWindow(QMainWindow):
@@ -19,17 +40,18 @@ class PetWindow(QMainWindow):
         self._scale = 1.0
         self._pass_through = True
         # When True, the current GIF is drag.gif regardless of state.
-        # Cleared on mouseRelease; drag overrides any state-driven swap.
         self._dragging_visual = False
-        # Single-shot timer used by play_action() to auto-revert the
-        # GIF override.  Lazily created on first play_action().
-        self._play_action_timer: Optional[QTimer] = None
+        # Base size after GIF clamp — drives wheel scaling (was hardcoded
+        # 200 before; ameath.gif would 5x the window on every wheel tick).
+        self._base_size: QSize = QSize(200, 200)
 
         self.label = QLabel(self)
         self.setCentralWidget(self.label)
         self._movie = gif_for_state(PetState.IDLE)
         self.label.setMovie(self._movie)
         self._movie.start()
+        # Initial size reset
+        self._swap_to_movie(self._movie)
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -39,21 +61,23 @@ class PetWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         if self._pass_through:
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.resize(200, 200)
 
     # --- state + visual swappers ---
     def _swap_to_movie(self, new_movie: QMovie) -> None:
-        """Stop current, swap, start new.  Apply natural-frame resize."""
+        """Stop current, swap, start new.  Resize label+window to the
+        GIF's natural-frame size **capped at MAX_GIF_PX** (Issue 4)."""
         self._movie.stop()
         self._movie = new_movie
         self.label.setMovie(self._movie)
-        self._movie.start()
         if self._movie.fileName() and self._movie.frameCount() > 0:
             self._movie.jumpToFrame(0)
-            sz = self._movie.frameRect().size()
-            if sz.isValid() and sz.width() > 0 and sz.height() > 0:
-                self.label.resize(sz)
-                self.resize(sz)
+            natural = self._movie.frameRect().size()
+            target = _clamp_size(natural)
+            self._movie.setScaledSize(target)
+            self.label.resize(target)
+            self.resize(target)
+            self._base_size = target
+        self._movie.start()
 
     def set_state(self, s: PetState):
         if s != self._state:
@@ -66,8 +90,7 @@ class PetWindow(QMainWindow):
         self._state_changed_cb(s)
 
     def set_idle_variant(self, idx: int) -> None:
-        """IdleRotator entry point.  No-op when not actually IDLE
-        (state may have changed between tick and slot)."""
+        """ActionCarousel entry point (was IdleRotator)."""
         if self._state != PetState.IDLE or self._dragging_visual:
             return
         self._swap_to_movie(gif_for_idle_variant(idx))
@@ -80,36 +103,20 @@ class PetWindow(QMainWindow):
         if on:
             self._swap_to_movie(gif_for_drag())
         else:
-            # Revert to whatever the current state dictates.
             self._swap_to_movie(gif_for_state(self._state))
 
-    def play_action(self, name: str, duration_s: int = 8) -> None:
-        """One-shot override: switch GIF to `name` for `duration_s`,
-        then revert to the current state's GIF.
-
-        Driven by the right-click '🎬 动作' submenu (dev-doc/12).  Does
-        NOT change the underlying PetState — the revert restores
-        whichever GIF set_state() would normally render for self._state.
-        """
+    def play_action(self, name: str) -> None:
+        """Show `name` GIF (no self-revert timer — ActionCarousel manages
+        rotation; see dev-doc/13 §3).  Does NOT change PetState."""
         if name not in ACTION_FILES:
             return
         self._swap_to_movie(gif_for_action(name))
-        if self._play_action_timer is None:
-            self._play_action_timer = QTimer()
-            self._play_action_timer.setSingleShot(True)
-            self._play_action_timer.timeout.connect(self._revert_play_action)
-        self._play_action_timer.start(duration_s * 1000)
-
-    def _revert_play_action(self) -> None:
-        """Restore the current state's GIF after a play_action() timeout."""
-        # set_state re-applies the right GIF (set_state short-circuits if
-        # s == self._state, so call set_state with current; bypass via
-        # _swap_to_movie + _state_changed_cb for a guaranteed replay).
-        self._swap_to_movie(gif_for_state(self._state))
-        self._state_changed_cb(self._state)
 
     def state(self) -> PetState:
         return self._state
+
+    def base_size(self) -> QSize:
+        return QSize(self._base_size)
 
     def set_pass_through(self, on: bool):
         self._pass_through = on
@@ -125,8 +132,6 @@ class PetWindow(QMainWindow):
     def mouseMoveEvent(self, ev):
         if ev.buttons() & Qt.MouseButton.LeftButton and self._drag_pos:
             self.move(ev.globalPosition().toPoint() - self._drag_pos)
-            # Drag visual must be on even if some other code briefly
-            # re-issued set_state between press and now.
             if not self._dragging_visual:
                 self.set_drag_visual(True)
 
@@ -134,15 +139,16 @@ class PetWindow(QMainWindow):
         if ev.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = None
             self.set_drag_visual(False)
-            # short click without drag: emit open_chat event via callback? we keep
-            # the trigger for state_trigger to decide; reset pass-through:
             QTimer.singleShot(2000, lambda: self.set_pass_through(True))
 
     def wheelEvent(self, ev):
         delta = ev.angleDelta().y()
         factor = 1.1 if delta > 0 else 1/1.1
         self._scale = max(0.5, min(2.0, self._scale * factor))
-        self.resize(int(200 * self._scale), int(200 * self._scale))
+        # Scale relative to whatever GIF is currently shown — was hardcoded
+        # 200, which broke the ameath.gif 1000x1000 size.
+        self.resize(int(self._base_size.width() * self._scale),
+                    int(self._base_size.height() * self._scale))
 
     def sizeHint(self):
         return self.size()

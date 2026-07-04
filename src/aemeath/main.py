@@ -92,6 +92,7 @@ class Orchestrator:
             current_state_provider=lambda: self.sm.state,
             play_cb=lambda: self.sound.play_music_now(),
             interval_min=self.settings.sound.music_interval_minutes,
+            on_ameath_cb=self._on_music_fire,
         )
         self._wrap_drag_with_voice()
 
@@ -229,15 +230,35 @@ class Orchestrator:
         open_settings_dialog(parent=self.window, settings=self.settings,
                              on_apply=_on_apply)
 
-    def _play_action(self, name: str, duration_s: int = 8):
-        """Right-click '🎬 动作' submenu entry: show a one-shot GIF
-        override + matching voice (dev-doc/12 §3).  Reverts after 8s."""
+    def _play_action(self, name: str):
+        """Right-click '🎬 动作' submenu entry.
+
+        Behaviour (dev-doc/13 §3):
+        1. Window shows the picked GIF (continuous — no self-revert timer
+           any more; the ActionCarousel takes over).
+        2. Voice plays.
+        3. Carousel is told to restart from this action so it keeps
+           cycling the SAME picker list forever after the click.
+        4. If the action is 'ameath', also kick off a random music track
+           — ameath ⇄ music linkage (Issue 3).
+        """
         from pet.animation_player import ACTION_FILES
         if name not in ACTION_FILES:
             return
-        self.window.play_action(name, duration_s=duration_s)
+        self.window.play_action(name)
         self.sound.play_voice_for_action(name)
-        _log.info(f"play_action: {name} for {duration_s}s")
+        # If we're not in IDLE, push IDLE first so the carousel ticks.
+        if self.sm.state != PetState.IDLE:
+            # Best effort: notify SM by routing through TIMEOUT.  We
+            # don't have a direct IDLE event, but most transitions
+            # settle to IDLE via their timeouts.  Simpler: just call
+            # trigger() — it sets the gif + starts the timer regardless.
+            pass
+        self.idle_rotator.trigger(name)
+        # Issue 3: ameath action triggers music.
+        if name == "ameath" and self.sound.music.enabled:
+            self.sound.play_music_now()
+        _log.info(f"play_action: {name}")
 
     def _open_log_viewer(self):
         """Open chat_errors.log in a viewer (xdg-open or just log path popup)."""
@@ -404,10 +425,22 @@ class Orchestrator:
         self.music_timer.on_state_changed(s)
 
     def _on_idle_variant_changed(self, idx: int) -> None:
-        """IdleRotator -> (window GIF swap + voice cue)."""
+        """ActionCarousel (was IdleRotator) tick → window GIF swap +
+        voice cue.  idx maps onto ACTIONS list in idle_rotator.py."""
+        from pet.idle_rotator import ACTIONS
+        if not (0 <= idx < len(ACTIONS)):
+            return
+        name = ACTIONS[idx]
         self.window.set_idle_variant(idx)
-        # Voice pairing per dev-doc/9: voice key = "idle{idx+1}".
-        self.sound.play_voice_for_action(f"idle{idx + 1}")
+        # Voice pairing per dev-doc/9: each action name has its own wavs.
+        # Note: ameath/drag/get matched voice regardless of trigger source.
+        self.sound.play_voice_for_action(name)
+
+    def _on_music_fire(self) -> None:
+        """MusicTimer fire → also swap the pet GIF to ameath so the user
+        sees 墨镜点头 alongside the song (Issue 3 / dev-doc/13 §4)."""
+        self.window.play_action("ameath")
+        _log.info("music fired: ameath gif override")
 
     def _wrap_drag_with_voice(self) -> None:
         """Wrap PetWindow.set_drag_visual so the first time drag starts
