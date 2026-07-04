@@ -205,22 +205,50 @@ class Orchestrator:
 
     def _start_cc(self):
         from cli.cc_stream_reader import CCStreamReader
+        from PyQt6.QtWidgets import QInputDialog, QMessageBox
+
         zone = next((z for z in self.settings.safe_zones if z.default), None) or (
             self.settings.safe_zones[0] if self.settings.safe_zones else None
         )
         if not zone:
-            _log.warning("no safe zone configured; cannot start CC")
+            QMessageBox.warning(self.window, "CC 任务",
+                                "未配置安全区。请先在右键菜单'📁 安全区设置'中添加。")
             return
-        self.cc_runner = ClaudeCodeRunner(
-            safe_zone_path=Path(zone.path),
-            base_url=self.settings.code_cli.base_url,
-            api_key=self.settings.code_cli.api_key,
-            model=self.settings.code_cli.model,
+
+        # Prompt user for the actual task.  Without a prompt the CC CLI starts
+        # in REPL mode and never produces any further events → pet state
+        # hangs in CLI_THINKING forever.
+        prompt, ok = QInputDialog.getMultiLineText(
+            self.window,
+            "Claude Code 任务",
+            "请输入要 CC 完成的任务（中文/英文均可，留空取消）:",
         )
-        self.cc_runner.start()
-        # Background QThread reads stdout off the Qt main thread.  Without it
-        # the synchronous `for line in proc.stdout` blocks Qt and yields at
-        # most one line per 500ms tick → pet state lags CC by seconds.
+        if not ok or not prompt.strip():
+            _log.debug("cc task cancelled by user")
+            return
+
+        try:
+            self.cc_runner = ClaudeCodeRunner(
+                safe_zone_path=Path(zone.path),
+                base_url=self.settings.code_cli.base_url,
+                api_key=self.settings.code_cli.api_key,
+                model=self.settings.code_cli.model,
+                prompt=prompt.strip(),
+            )
+            self.cc_runner.start()
+        except FileNotFoundError:
+            QMessageBox.critical(
+                self.window, "CC 任务",
+                "找不到 `claude` 可执行文件。\n请确认已安装 Claude Code CLI（npm i -g @anthropic-ai/claude-code）并加入 PATH。"
+            )
+            _log.error("claude binary not found in PATH")
+            return
+        except Exception as e:
+            QMessageBox.critical(self.window, "CC 任务", f"启动失败: {e}")
+            _log.exception("CC start failed")
+            return
+
+        # Background QThread reads stdout off the Qt main thread.
         self.cc_stream = CCStreamReader(self.cc_runner)
         self.cc_stream.start()
         self.window.set_state(PetState.IDLE)
