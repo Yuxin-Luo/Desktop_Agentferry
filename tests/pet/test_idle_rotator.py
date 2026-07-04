@@ -126,3 +126,39 @@ def test_rotator_tick_no_op_when_state_left_during_tick(app, sm):
     rotator._on_tick()
     assert captured == []
     rotator.stop()
+
+
+# ---- Bug A / dev-doc/16 §3.2: music lock -----------------------------------
+def test_set_music_lock_skips_tick(app, sm):
+    """When music lock is on, _on_tick is a no-op so the carousel does
+    NOT advance — Bug A / dev-doc/16 §3.2."""
+    captured = []
+    rotator = IdleRotator(current_state_provider=lambda: sm.state,
+                         set_variant_cb=captured.append, interval_s=60)
+    sm._state = PetState.IDLE
+    rotator.on_state_changed(PetState.IDLE)
+    # Drop the initial-idx-0 swap fired by on_state_changed.
+    captured.clear()
+    rotator.set_music_lock(True)
+    for _ in range(5):
+        rotator._on_tick()
+    assert captured == [], f"music lock must block tick; got {captured!r}"
+    assert rotator.is_music_locked is True
+    rotator.stop()
+
+
+def test_unlocked_tick_resumes(app, sm):
+    """Toggling the lock OFF resumes normal rotation."""
+    captured = []
+    rotator = IdleRotator(current_state_provider=lambda: sm.state,
+                         set_variant_cb=captured.append, interval_s=60)
+    sm._state = PetState.IDLE
+    rotator.on_state_changed(PetState.IDLE)
+    captured.clear()
+    rotator.set_music_lock(True)
+    rotator._on_tick()
+    assert captured == []
+    rotator.set_music_lock(False)
+    rotator._on_tick()
+    assert captured == [1], f"after unlock, ticks must advance idx; got {captured!r}"
+    rotator.stop()

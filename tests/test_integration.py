@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import Qt
 
 from aemeath.main import build_app
 from pet.state_machine import PetState, EVENT
@@ -313,3 +314,239 @@ def test_user_picks_ameath_does_not_stop_music(qapp, monkeypatch):
     orch._play_action("ameath")
     assert stops == [], f"music.stop() must NOT fire on picking ameath; got {stops!r}"
     assert plays == [1], "music.play_music_now() must fire on picking ameath"
+
+
+# ---- Bug B / dev-doc/16 §1 -----------------------------------------------
+# PetWindow._state and PetStateMachine._state are two independent fields.
+# Three call sites drove sm.on_event(...) without going through
+# StateTrigger.tick(), leaving PetWindow._state stale.  The visible bug
+# was "carousel ticks voice cues but the GIF stays on the previous
+# state" because PetWindow.set_idle_variant gates on self._state == IDLE.
+
+def test_transition_helper_drives_window_state(qapp):
+    """Bug B / dev-doc/16 §1: _transition(evt) must also call
+    window.set_state(...) so the two states stay in sync."""
+    orch = build_app(show_window=False)
+    # Drive directly to CLI_THINKING + window mirror (as StateTrigger
+    # would do) so we can prove _transition works for the next hop.
+    orch.sm.on_event(EVENT.CC_START)
+    orch.window.set_state(orch.sm.state)
+    assert orch.sm.state == PetState.CLI_THINKING
+    assert orch.window.state() == PetState.CLI_THINKING
+    # Send CC_DONE via _transition: window MUST follow.
+    orch._transition(EVENT.CC_DONE)
+    assert orch.sm.state == PetState.CLI_CELEBRATE
+    assert orch.window.state() == PetState.CLI_CELEBRATE, (
+        "PetWindow._state must follow SM transitions outside StateTrigger"
+    )
+
+
+def test_window_state_sync_after_cc_celebrate_timeout(qapp, monkeypatch):
+    """End-to-end Bug B regression / dev-doc/16 §1:
+    CC_DONE → TIMEOUT_5S via _transition → win.state() == IDLE.
+    Pre-fix: win._state stayed CLI_CELEBRATE (the 'ameath forever'
+    symptom).  Window.set_state must follow _transition."""
+    orch = build_app(show_window=False)
+    # Get to CLI_CELEBRATE.
+    orch.sm.on_event(EVENT.CC_START)
+    orch.window.set_state(orch.sm.state)
+    orch._transition(EVENT.CC_DONE)
+    assert orch.sm.state == PetState.CLI_CELEBRATE
+    assert orch.window.state() == PetState.CLI_CELEBRATE
+    # 5s timer fires → TIMEOUT_5S via _transition.
+    orch._transition(EVENT.TIMEOUT_5S)
+    assert orch.sm.state == PetState.IDLE
+    assert orch.window.state() == PetState.IDLE, (
+        "Bug B regression: window._state must follow SM after timeout"
+    )
+
+
+def test_carousel_tick_updates_gif_after_timeout(qapp, monkeypatch):
+    """Bug B / dev-doc/16 §1 (the visible symptom):
+    After CC_DONE → TIMEOUT_5S via _transition, a carousel tick MUST
+    swap the GIF.  Pre-fix: voice played but set_idle_variant early-
+    returned because window._state != IDLE."""
+    orch = build_app(show_window=False)
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    # CC_DONE → TIMEOUT_5S via _transition so window tracks SM.
+    orch.sm.on_event(EVENT.CC_START)
+    orch.window.set_state(orch.sm.state)
+    orch._transition(EVENT.CC_DONE)
+    orch._transition(EVENT.TIMEOUT_5S)
+    assert orch.sm.state == PetState.IDLE
+    assert orch.window.state() == PetState.IDLE
+    # First carousel tick: should land on idle2 (idx=1, since on_state_changed
+    # reset to 0 and the next tick advances to 1).
+    orch._on_idle_variant_changed(1)
+    assert Path(orch.window._movie.fileName()).name == "idle2.gif", (
+        "Bug B regression: carousel tick must swap GIF to idle2.gif"
+        " when window._state == IDLE"
+    )
+
+
+def test_dialog_event_transitions_sync_window(qapp):
+    """Bug B / dev-doc/16 §1 (入口 2): _on_dialog_event(close_chat) must
+    also update window state — not just SM.  Pre-fix the SM transitioned
+    to IDLE but window stayed CHAT_ACTIVE."""
+    orch = build_app(show_window=False)
+    # Drive to CHAT_ACTIVE.
+    orch.sm.on_event(EVENT.OPEN_CHAT)
+    orch.window.set_state(orch.sm.state)
+    assert orch.sm.state == PetState.CHAT_ACTIVE
+    # _on_dialog_event("close_chat") → _transition(EVENT.CLOSE_CHAT).
+    # Since real CLOSE_CHAT is in _EXPLICIT and maps CHAT_ACTIVE → IDLE,
+    # window must follow.
+    orch._on_dialog_event("close_chat")
+    assert orch.sm.state == PetState.IDLE
+    assert orch.window.state() == PetState.IDLE, (
+        "Bug B regression (entry 2): dialog close_chat must sync window"
+    )
+
+
+# ---- Bug C / dev-doc/16 §2 -----------------------------------------------
+# CliScreenRotator cycles screen1..screen4 while the state machine is in
+# CLI_THINKING or CLI_LONG_WAIT.  Prior to the fix, STATE_GIFS[CLI_THINKING]
+# pinned window to screen1.gif for the entire CC run.
+
+def test_cli_screen_rotator_cycles_during_thinking(qapp, monkeypatch):
+    """End-to-end Bug C / dev-doc/16 §2: with SM=CLI_THINKING, the
+    PetWindow movie must cycle through screen1..screen4 over time."""
+    orch = build_app(show_window=False)
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    # Get to CLI_THINKING.
+    orch.sm.on_event(EVENT.CC_START)
+    orch.window.set_state(orch.sm.state)
+    assert orch.sm.state == PetState.CLI_THINKING
+    # on_state_changed is the wiring point — drive it explicitly.
+    orch._on_state_changed(orch.sm.state)
+    # Immediate swap to screen1 on enter.
+    assert Path(orch.window._movie.fileName()).name == "screen1.gif", (
+        "Bug C: enter CLI_THINKING must show screen1.gif immediately"
+    )
+    # Manually tick to avoid waiting 8s in real time.
+    orch.cli_screen_rotator._on_tick()
+    assert Path(orch.window._movie.fileName()).name == "screen2.gif"
+    orch.cli_screen_rotator._on_tick()
+    assert Path(orch.window._movie.fileName()).name == "screen3.gif"
+    orch.cli_screen_rotator._on_tick()
+    assert Path(orch.window._movie.fileName()).name == "screen4.gif"
+    orch.cli_screen_rotator._on_tick()
+    assert Path(orch.window._movie.fileName()).name == "screen1.gif"  # wraps
+
+
+def test_cli_screen_rotator_stops_on_thinking_exit(qapp, monkeypatch):
+    """Bug C: exiting CLI_THINKING must stop the screen rotation."""
+    orch = build_app(show_window=False)
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    orch.sm.on_event(EVENT.CC_START)
+    orch.window.set_state(orch.sm.state)
+    orch._on_state_changed(orch.sm.state)
+    assert orch.cli_screen_rotator._timer.isActive()
+    # Transition OUT of thinking (CC_DONE → CLI_CELEBRATE).
+    orch._transition(EVENT.CC_DONE)
+    orch._on_state_changed(orch.sm.state)
+    assert not orch.cli_screen_rotator._timer.isActive(), (
+        "rotation must stop after leaving CLI_THINKING"
+    )
+
+
+# ---- Bug A+D / dev-doc/16 §3 ----------------------------------------------
+# Bug A: ameath+music is an atomic pair — carousel MUST NOT swap away
+# while music plays.  Bug D: right-click "🎵 播放音乐" / pet click unlocks.
+
+def test_play_action_ameath_locks_music_and_displays_ameath(qapp, monkeypatch):
+    """Bug A+D / dev-doc/16 §3.7: right-click 🕶 ameath must
+    (a) lock the carousel, (b) display ameath.gif, (c) start music.
+    """
+    orch = build_app(show_window=False)
+    plays = []
+    stops = []
+    monkeypatch.setattr(orch.sound.music, "stop", lambda: stops.append(1))
+    monkeypatch.setattr(orch.sound, "play_music_now", lambda: plays.append(1))
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    assert orch._music_lock_active is False
+    orch._play_action("ameath")
+    assert orch._music_lock_active is True, "ameath pick must engage lock"
+    assert orch.idle_rotator.is_music_locked is True
+    assert Path(orch.window._movie.fileName()).name == "ameath.gif"
+    assert plays == [1]
+    orch._unlock_music(stop_player=False)  # cleanup
+
+
+def test_music_lock_skips_carousel_swap(qapp, monkeypatch):
+    """Bug A / dev-doc/16 §3.3: with lock active, _on_idle_variant_changed
+    is a no-op — voice doesn't fire, GIF doesn't swap.  Pre-fix (Bug 2
+    fix dev-doc/14): carousel would swap away from ameath and stop
+    the music immediately.  Lock wins."""
+    orch = build_app(show_window=False)
+    monkeypatch.setattr(orch.sound, "play_music_now", lambda: 1)
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    monkeypatch.setattr(orch.sound.music, "stop", lambda: None)
+    orch._play_action("ameath")
+    assert orch._music_lock_active is True
+    # Now do 3 carousel ticks at idx=0, 1, 2 — none should swap.
+    before = Path(orch.window._movie.fileName()).name
+    orch._on_idle_variant_changed(0)  # would normally → idle1.gif
+    orch._on_idle_variant_changed(1)
+    orch._on_idle_variant_changed(2)
+    assert Path(orch.window._movie.fileName()).name == before, (
+        f"lock must prevent swap; got {Path(orch.window._movie.fileName()).name}"
+    )
+    orch._unlock_music(stop_player=False)
+
+
+def test_user_click_unlocks_music_and_stops(qapp, monkeypatch):
+    """Bug D / dev-doc/16 §3.6: a left-click on the pet (mousePressEvent)
+    must release the music lock and stop the player."""
+    orch = build_app(show_window=False)
+    monkeypatch.setattr(orch.sound, "play_music_now", lambda: 1)
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    stops = []
+    monkeypatch.setattr(orch.sound.music, "stop", lambda: stops.append(1))
+    # Simulate state: lock active.
+    orch._lock_music()
+    assert orch._music_lock_active is True
+    # Drive mousePressEvent synchronously with a fake QMouseEvent.
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QMouseEvent
+    p = QPointF(10, 10)
+    ev = QMouseEvent(QEvent.Type.MouseButtonPress,
+                     p, p,
+                     Qt.MouseButton.LeftButton,
+                     Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier)
+    orch.window.mousePressEvent(ev)
+    assert orch._music_lock_active is False, "click must release lock"
+    assert stops == [1], "click must stop music player"
+
+
+def test_music_finished_event_unlocks(qapp, monkeypatch):
+    """Bug A / dev-doc/16 §3.4: a natural-track-end (simulated by
+    invoking MusicPlayer's fired callback directly) releases the lock.
+    """
+    orch = build_app(show_window=False)
+    monkeypatch.setattr(orch.sound, "play_music_now", lambda: 1)
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    # Engage lock (bypass play_music_now so we don't actually fire signal)
+    orch._lock_music()
+    assert orch._music_lock_active is True
+    # Simulate natural-end: orchestrator's _on_music_track_finished runs.
+    orch._on_music_track_finished()
+    assert orch._music_lock_active is False, "natural-end must release lock"
+
+
+def test_toggle_music_engages_and_disengages_lock(qapp, monkeypatch):
+    """Bug D / dev-doc/16 §3.7: right-click 🎵 播放音乐 toggles."""
+    orch = build_app(show_window=False)
+    monkeypatch.setattr(orch.sound, "play_music_now", lambda: 1)
+    monkeypatch.setattr(orch.sound, "play_voice_for_action", lambda a: None)
+    stops = []
+    monkeypatch.setattr(orch.sound.music, "stop", lambda: stops.append(1))
+    # Toggle ON
+    orch._toggle_music()
+    assert orch._music_lock_active is True
+    assert Path(orch.window._movie.fileName()).name == "ameath.gif"
+    # Toggle OFF
+    orch._toggle_music()
+    assert orch._music_lock_active is False
+    assert stops == [1], "toggling off must stop player"

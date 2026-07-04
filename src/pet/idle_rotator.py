@@ -8,6 +8,11 @@ testable.
 `trigger(name)` is called by the orchestrator when the user picks an
 action from the '🎬 动作' submenu.  It jumps to that action, restarts
 the timer, and the carousel keeps cycling.  See dev-doc/13 §3.
+
+Music lock (Bug A / dev-doc/16 §3.2): when music is playing, the
+carousel must NOT swap away from ameath until the lock is cleared.
+`set_music_lock(True)` pins the carousel at the current action;
+`set_music_lock(False)` resumes normal rotation.
 """
 from __future__ import annotations
 from typing import Callable, Optional
@@ -44,6 +49,12 @@ class IdleRotator:
         self._timer = QTimer()
         self._timer.setInterval(self._interval_s * 1000)
         self._timer.timeout.connect(self._on_tick)
+        # Bug A / dev-doc/16 §3.2: music lock.  When True, _on_tick is
+        # a no-op (carousel paused — the user explicitly requested the
+        # current action via 🎵 播放音乐 / 🕶 ameath, and we shouldn't
+        # rotate away until they break the lock themselves or the
+        # track ends).
+        self._music_locked: bool = False
 
     @property
     def interval_s(self) -> int:
@@ -58,9 +69,20 @@ class IdleRotator:
             self._timer.start()  # restart countdown from "now"
 
     @property
+    def is_music_locked(self) -> bool:
+        return self._music_locked
+
+    @property
     def current_name(self) -> Optional[str]:
         idx = self._index % COUNT if COUNT else None
         return ACTIONS[idx] if idx is not None and 0 <= idx < COUNT else None
+
+    def set_music_lock(self, on: bool) -> None:
+        """Bug A / dev-doc/16 §3.2: when on, _on_tick is a no-op so
+        the carousel pauses at the user's chosen action while music
+        is playing.  When off, the carousel resumes from the current
+        index — there is no forced reset."""
+        self._music_locked = bool(on)
 
     def on_state_changed(self, s: PetState) -> None:
         if s == PetState.IDLE:
@@ -93,6 +115,11 @@ class IdleRotator:
         self._timer.stop()
 
     def _on_tick(self) -> None:
+        # Bug A / dev-doc/16 §3.2: honour the music lock before anything
+        # else.  Even if SM is still IDLE, we keep the carousel pinned
+        # at the current index while the user is enjoying a song.
+        if self._music_locked:
+            return
         if self._state() != PetState.IDLE:
             self._timer.stop()
             return

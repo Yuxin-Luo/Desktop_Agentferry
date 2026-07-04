@@ -168,3 +168,40 @@ def test_sound_manager_music_disabled(monkeypatch):
     sm.enable_music(False)
     assert sm.music.enabled is False
     assert sm.play_music_now() is None
+
+
+# ---- Bug A / dev-doc/16 §3.4: natural-finish callback ---------------------
+
+def test_music_finished_cb_fires_on_end_of_media(monkeypatch):
+    """Bug A / dev-doc/16 §3.4: PlayingState → StoppedState after at
+    least one Playing frame must invoke the on_finished_cb exactly once.
+
+    We invoke `_on_player_state_changed` directly (instead of
+    wiring up a fake QMediaPlayer signal) — the bookkeeping logic is
+    what we're testing."""
+    monkeypatch.setattr(MusicPlayer, "_play", lambda self, p: None)
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
+    fired = []
+    mp.set_on_finished_cb(lambda: fired.append(1))
+    mp.play_random_now()  # resets was_playing + exhausted flags
+    mp._on_player_state_changed(mp._PLAYBACK_PLAYING)
+    mp._on_player_state_changed(mp._PLAYBACK_STOPPED)
+    assert fired == [1], f"natural finish must invoke cb once; got {fired!r}"
+    # Repeat cycle: must NOT fire again (exhausted latch).
+    mp._on_player_state_changed(mp._PLAYBACK_PLAYING)
+    mp._on_player_state_changed(mp._PLAYBACK_STOPPED)
+    assert fired == [1], "cb must fire at most once per play"
+
+
+def test_music_stop_does_not_fire_callback(monkeypatch):
+    """Bug A / dev-doc/16 §3.4: explicit stop() marks exhausted so the
+    consequent StoppedState transition does NOT invoke cb."""
+    monkeypatch.setattr(MusicPlayer, "_play", lambda self, p: None)
+    mp = MusicPlayer(music_dir=MUSIC_DIR, player_factory=_noaudio_factory)
+    fired = []
+    mp.set_on_finished_cb(lambda: fired.append(1))
+    mp.play_random_now()
+    mp._on_player_state_changed(mp._PLAYBACK_PLAYING)   # was_playing=True
+    mp.stop()  # user-initiated; sets exhausted=True
+    mp._on_player_state_changed(mp._PLAYBACK_STOPPED)  # would fire if not exhausted
+    assert fired == [], f"user-initiated stop must NOT fire cb; got {fired!r}"

@@ -5,6 +5,7 @@ ACTION_KEYS = {
     "safe_zone": "📁 安全区设置",
     "cc_task": "🔌 Claude Code 任务",
     "toggle_mute": "🔊 静音",
+    "toggle_music": "🎵 播放音乐",
     "settings": "⚙ 设置",
     "view_log": "📋 查看日志",
     "quit": "⏻ 退出",
@@ -29,11 +30,20 @@ def build_pet_menu(on_action, settings=None) -> QMenu:
 
     `settings` is read (not mutated) only to compute the 🔇 静音/🔊 静音
     label's checked state — keeps the menu visually in sync.
+
+    Bug D / dev-doc/16 §3.8: the menu now has a "🎵 播放音乐" item
+    that triggers the music-lock + ameath-display sequence.
     """
     m = QMenu()
     for key in ("open_chat", "safe_zone", "cc_task"):
         a = m.addAction(ACTION_KEYS[key])
         a.triggered.connect(lambda _=False, k=key: on_action(k))
+    # 🎵 播放音乐 — toggleable.  Bug D / dev-doc/16 §3.8.
+    music = m.addAction(ACTION_KEYS["toggle_music"])
+    music.setCheckable(True)
+    # The orchestrator owns the lock state and updates this each open;
+    # the menu construction is just a one-time suggestion.
+    music.triggered.connect(lambda _=False, k="toggle_music": on_action(k))
     m.addSeparator()
     mute = m.addAction(ACTION_KEYS["toggle_mute"])
     mute.setCheckable(True)
@@ -41,7 +51,8 @@ def build_pet_menu(on_action, settings=None) -> QMenu:
         mute.setChecked(not settings.sound.voice_enabled)
     mute.triggered.connect(lambda _=False, k="toggle_mute": on_action(k))
 
-    # 🎬 动作 submenu (dev-doc/12 §3)
+    # 🎬 动作 submenu (dev-doc/12 §3) — manual one-shots.  Picking
+    # 🕶 ameath here has the same effect as toggling 🎵 on (Bug A+D).
     action_menu = m.addMenu("🎬 动作")
     for act in PLAY_ACTION_LABELS:
         a = action_menu.addAction(PLAY_ACTION_LABELS[act])

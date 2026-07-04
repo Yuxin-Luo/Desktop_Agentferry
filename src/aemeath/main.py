@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import QApplication
 
 from pet.window import PetWindow
@@ -15,6 +15,7 @@ from pet.hover_bubble import HoverBubble
 from pet.sound_manager import SoundManager
 from pet.idle_rotator import IdleRotator
 from pet.music_timer import MusicTimer
+from pet.cli_screen_rotator import CliScreenRotator
 
 from chat.history import History
 from chat.runner import ChatRunner
@@ -77,6 +78,12 @@ class Orchestrator:
         # per-state timeout helper
         self._state_timer: Optional[QTimer] = None
 
+        # Bug A+D / dev-doc/16 §3: music lock — when True, the carousel
+        # pauses at the current action (typically ameath) and the pet
+        # stays put until the lock is cleared (user click/drag, music
+        # track ends, explicit stop, or 🎵 menu toggle off).
+        self._music_lock_active: bool = False
+
         # sound + idle rotation + music (dev-doc/11)
         self.sound = SoundManager()
         self.sound.voice.set_volume(self.settings.sound.voice_volume)
@@ -90,11 +97,21 @@ class Orchestrator:
         )
         self.music_timer = MusicTimer(
             current_state_provider=lambda: self.sm.state,
-            play_cb=lambda: self.sound.play_music_now(),
+            play_cb=self._on_music_timer_fire,
             interval_min=self.settings.sound.music_interval_minutes,
             on_ameath_cb=self._on_music_fire,
         )
+        # Bug A / dev-doc/16 §3.4: natural-finish callback.
+        self.sound.music.set_on_finished_cb(self._on_music_track_finished)
+        # Bug C / dev-doc/16 §2: cycle screen1..screen4 during CC runs.
+        self.cli_screen_rotator = CliScreenRotator(
+            current_state_provider=lambda: self.sm.state,
+            swap_cb=self._swap_cli_screen,
+            interval_s=8,
+        )
         self._wrap_drag_with_voice()
+        # Bug D / dev-doc/16 §3.6: pet click/drag must also unlock music.
+        self._wrap_mouse_for_music_unlock()
 
         # hooks
         self._wire_menu()
@@ -131,6 +148,8 @@ class Orchestrator:
             from config.settings import save_settings
             save_settings(self.settings, self.settings_path)
             _log.info(f"voice muted={not new_state}")
+        elif key == "toggle_music":
+            self._toggle_music()
         elif key == "settings":
             self._open_settings_dialog()
         elif key.startswith("play:"):
@@ -233,14 +252,15 @@ class Orchestrator:
     def _play_action(self, name: str):
         """Right-click '🎬 动作' submenu entry.
 
-        Behaviour (dev-doc/13 §3):
+        Behaviour (dev-doc/13 §3 + Bug A+D / dev-doc/16 §3):
         1. Window shows the picked GIF (continuous — no self-revert timer
            any more; the ActionCarousel takes over).
         2. Voice plays.
         3. Carousel is told to restart from this action so it keeps
            cycling the SAME picker list forever after the click.
-        4. If the action is 'ameath', also kick off a random music track
-           — ameath ⇄ music linkage (Issue 3).
+        4. If the action is 'ameath', also lock the carousel and kick
+           off a random music track — ameath ⇄ music linkage is now an
+           atomic pair (Bug A: don't let 15s ticks cut the song off).
         """
         from pet.animation_player import ACTION_FILES
         if name not in ACTION_FILES:
@@ -249,14 +269,11 @@ class Orchestrator:
         self.sound.play_voice_for_action(name)
         # If we're not in IDLE, push IDLE first so the carousel ticks.
         if self.sm.state != PetState.IDLE:
-            # Best effort: notify SM by routing through TIMEOUT.  We
-            # don't have a direct IDLE event, but most transitions
-            # settle to IDLE via their timeouts.  Simpler: just call
-            # trigger() — it sets the gif + starts the timer regardless.
             pass
         self.idle_rotator.trigger(name)
-        # Issue 3: ameath action triggers music.
+        # Issue 3 + Bug A+D: ameath action triggers music + lock.
         if name == "ameath" and self.sound.music.enabled:
+            self._lock_music()
             self.sound.play_music_now()
         _log.info(f"play_action: {name}")
 
@@ -281,7 +298,23 @@ class Orchestrator:
             "chat_reply": EVENT.CHAT_REPLY,
         }.get(evt)
         if m:
-            self.sm.on_event(m)
+            self._transition(m)
+
+    def _transition(self, evt: EVENT) -> None:
+        """Sync helper: drive SM AND window through the same transition.
+
+        Replaces bare `self.sm.on_event(evt)` at sites that don't go
+        through `StateTrigger.tick()` (timer-driven timeouts, dialog
+        events, CC re-toggle).  Without this, PetWindow._state and
+        PetStateMachine._state can drift out of sync — the visible
+        symptom is "carousel ticks voice cues but the GIF stays on
+        the previous state" because PetWindow.set_idle_variant
+        gates on self._state == IDLE
+        (Bug B / dev-doc/16 §1).
+        """
+        new = self.sm.on_event(evt)
+        if self.window.state() != new:
+            self.window.set_state(new)
 
     def _start_cc(self):
         """xterm-watcher mode (pivot 2026-07-04): aemeath does NOT own
@@ -316,7 +349,7 @@ class Orchestrator:
             if self.cc_poll_timer:
                 self.cc_poll_timer.stop()
                 self.cc_poll_timer = None
-            self.sm.on_event(EVENT.CC_DONE)
+            self._transition(EVENT.CC_DONE)
             return
 
         try:
@@ -436,20 +469,26 @@ class Orchestrator:
             self._state_timer.stop()
         self._state_timer = QTimer(self.window)
         self._state_timer.setSingleShot(True)
-        self._state_timer.timeout.connect(lambda: self.sm.on_event(timeout_evt))
+        self._state_timer.timeout.connect(lambda: self._transition(timeout_evt))
         self._state_timer.start(timeout_ms)
 
     def _on_state_changed(self, s: PetState):
         """Wrap window.set_state to also schedule per-state timeouts
-        and notify the idle rotator + music timer."""
+        and notify the idle rotator + cli screen rotator + music timer."""
         _log.debug(f"state={s}")
         self._schedule_state_timeouts(s)
         self.idle_rotator.on_state_changed(s)
+        self.cli_screen_rotator.on_state_changed(s)
         self.music_timer.on_state_changed(s)
 
     def _on_idle_variant_changed(self, idx: int) -> None:
         """ActionCarousel tick → window GIF swap + voice cue + music
         stop when leaving ameath (Bug 2 / dev-doc/14 §2).
+
+        Music lock (Bug A / dev-doc/16 §3.3): when the lock is active,
+        we ignore the swap entirely — the pet stays at the user-chosen
+        action (typically ameath) until the lock is cleared by user
+        click/drag, music-track end, or explicit toggle.
 
         idx maps onto ACTIONS list in idle_rotator.py.  set_idle_variant
         now resolves the full 6-action range (Bug 1 / dev-doc/14 §1).
@@ -458,6 +497,9 @@ class Orchestrator:
         if not (0 <= idx < len(ACTIONS)):
             return
         name = ACTIONS[idx]
+        # Bug A / dev-doc/16 §3.3: lock wins over the timer.
+        if self._music_lock_active:
+            return
         self.window.set_idle_variant(idx)
         # Voice pairing per dev-doc/9: each action name has its own wavs.
         self.sound.play_voice_for_action(name)
@@ -473,6 +515,100 @@ class Orchestrator:
         sees 墨镜点头 alongside the song (Issue 3 / dev-doc/13 §4)."""
         self.window.play_action("ameath")
         _log.info("music fired: ameath gif override")
+
+    # ---- Bug A+D / dev-doc/16 §3: music lock + end-detection -----------
+
+    def _lock_music(self) -> None:
+        """Bug A / dev-doc/16 §3.2: pin the carousel at the current
+        action and put ameath on screen.  Idempotent."""
+        if self._music_lock_active:
+            return
+        self._music_lock_active = True
+        self.idle_rotator.set_music_lock(True)
+        self.window.play_action("ameath")
+        _log.info("music lock engaged")
+
+    def _unlock_music(self, stop_player: bool = True) -> None:
+        """Bug A / dev-doc/16 §3.5: release the lock and (optionally)
+        stop the music player.  Idempotent.  Carousel will resume from
+        the current index on its next tick."""
+        if not self._music_lock_active:
+            return
+        self._music_lock_active = False
+        self.idle_rotator.set_music_lock(False)
+        if stop_player:
+            # Disarm the finished callback BEFORE stop() so the
+            # resulting StoppedState transition doesn't fire it
+            # (dev-doc/16 §3.4 — user-initiated stops must NOT trigger
+            # natural-track-end logic).
+            self.sound.music.set_on_finished_cb(None)
+            self.sound.music.stop()
+        _log.info("music lock released")
+
+    def _on_music_track_finished(self) -> None:
+        """Bug A / dev-doc/16 §3.4: MusicPlayer.stateChanged →
+        StoppedState after natural End-of-Media.  Release the lock so
+        the carousel can resume."""
+        if self._music_lock_active:
+            _log.info("music track finished naturally — releasing lock")
+            self._unlock_music(stop_player=False)
+
+    def _on_music_timer_fire(self) -> None:
+        """MusicTimer scheduled fire → lock + play (the on-ameath gif
+        swap is still wired via `_on_music_fire` and `on_ameath_cb`).
+        Bug A+D / dev-doc/16 §3.10."""
+        if self.sound.music.enabled:
+            self._lock_music()
+            self.sound.play_music_now()
+
+    def _toggle_music(self) -> None:
+        """Right-click '🎵 播放音乐' (Bug D / dev-doc/16 §3.7).
+
+        Lock active → unlock + stop.  Lock inactive → lock + play.
+        Re-arms the finished callback so a later natural-end cleanly
+        unlocks too."""
+        if self._music_lock_active:
+            self._unlock_music(stop_player=True)
+        else:
+            if not self.sound.music.enabled:
+                from PyQt6.QtWidgets import QMessageBox
+                QMessageBox.information(
+                    self.window, "🎵 音乐",
+                    "请先在'⚙ 设置'里启用音乐，或点击'🔊 静音'切换。",
+                )
+                return
+            self._lock_music()
+            self.sound.play_music_now()
+
+    def _wrap_mouse_for_music_unlock(self) -> None:
+        """Bug D / dev-doc/16 §3.6: a left-click on the pet (press)
+        and any drag release the music lock — explicit user intent.
+
+        PyQt6 sip void contract: monkey-patched event handlers must
+        return None (see aemeath-4-bug-batch memory)."""
+        _orig_press = self.window.mousePressEvent
+        def _on_press(ev):
+            _orig_press(ev)
+            if self._music_lock_active and ev.button() == Qt.MouseButton.LeftButton:
+                self._unlock_music(stop_player=True)
+            return None
+        # Preserve PyQt6 sip void contract — always return None.
+        self.window.mousePressEvent = _on_press
+
+    def _swap_cli_screen(self, file_name: str) -> None:
+        """CliScreenRotator swap callback (Bug C / dev-doc/16 §2):
+        replace the window's current GIF with the named screen{1..4}.gif
+        WITHOUT touching PetWindow._state.  The state stays
+        CLI_THINKING / CLI_LONG_WAIT so the state-gated exit logic in
+        PetWindow.set_idle_variant still works."""
+        from pathlib import Path
+        from PyQt6.QtGui import QMovie
+        asset_root = Path(__file__).resolve().parents[2] / "assets" / "ameath" / "gifs"
+        p = asset_root / file_name
+        if not p.exists():
+            _log.warning(f"cli screen asset missing: {p}")
+            return
+        self.window._swap_to_movie(QMovie(str(p)))
 
     def _wrap_drag_with_voice(self) -> None:
         """Wrap PetWindow.set_drag_visual so the first time drag starts

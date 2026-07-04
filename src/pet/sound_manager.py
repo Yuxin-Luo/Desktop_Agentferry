@@ -170,7 +170,22 @@ class MusicPlayer:
     No looping — `play_random_now()` picks one song and plays it once.
     Schedule the next play via `schedule_idle_play(minutes)` which
     starts a single-shot QTimer (caller-managed).
+
+    Bug A / dev-doc/16 §3.4: natural-track-end detection.  Wire
+    `set_on_finished_cb(cb)` BEFORE the first call to
+    `play_random_now()` so the orchestrator can clear the music lock
+    when a track finishes.  The cb fires when QMediaPlayer
+    transitions to StoppedState AFTER having played at least one
+    frame (so user-initiated `stop()` doesn't fire the cb — but
+    callers should clear the cb first via set_on_finished_cb(None)).
     """
+
+    # QMediaPlayer.PlaybackState values (PyQt6):
+    # 0 = StoppedState, 1 = PlayingState, 2 = PausedState.
+    # We avoid the symbolic import to keep this module free of
+    # multimedia-binding overhead when only the facade is used.
+    _PLAYBACK_STOPPED = 0
+    _PLAYBACK_PLAYING = 1
 
     def __init__(self, music_dir: Optional[Path] = None,
                  player_factory: Optional[Callable[[], QMediaPlayer]] = None):
@@ -182,6 +197,11 @@ class MusicPlayer:
         self._player_factory = player_factory
         self._player: Optional[QMediaPlayer] = None
         self._audio_output: Optional[QAudioOutput] = None
+        # Bug A / dev-doc/16 §3.4 — natural-finish callback.
+        self._on_finished_cb: Optional[Callable[[], None]] = None
+        self._state_conn_armed: bool = False
+        self._was_playing: bool = False
+        self._exhausted: bool = False
 
     def tracks_available(self) -> List[Path]:
         """Public helper for tests + future 'import more' UI."""
@@ -221,6 +241,42 @@ class MusicPlayer:
         if self._player is not None and self._audio_output is not None:
             self._audio_output.setVolume(pct / 100.0)
 
+    def set_on_finished_cb(self, cb: Optional[Callable[[], None]]) -> None:
+        """Bug A / dev-doc/16 §3.4: install a callback that fires when
+        a track ends NATURALLY (reaches EndOfMedia → StoppedState after
+        having been PlayingState at some point).  Pass `None` to clear
+        (e.g. before an explicit `stop()`)."""
+        self._on_finished_cb = cb
+
+    def _ensure_state_connection(self) -> None:
+        """Hook QMediaPlayer.stateChanged so we can detect natural
+        End-of-Media transitions.  Idempotent."""
+        if self._state_conn_armed:
+            return
+        pl = self._mk_player()
+        if pl is None:
+            return
+        try:
+            pl.stateChanged.connect(self._on_player_state_changed)
+            self._state_conn_armed = True
+        except Exception as e:
+            _log.warning(f"failed to connect stateChanged: {e}")
+
+    def _on_player_state_changed(self, state) -> None:
+        """stateChanged handler.  Fires `cb` once per play, only when
+        we transitioned PlayingState → StoppedState naturally."""
+        if state == self._PLAYBACK_PLAYING:
+            self._was_playing = True
+        elif state == self._PLAYBACK_STOPPED and self._was_playing and not self._exhausted:
+            self._exhausted = True
+            self._was_playing = False
+            cb = self._on_finished_cb
+            if cb is not None:
+                try:
+                    cb()
+                except Exception as e:
+                    _log.warning(f"on_finished_cb raised: {e}")
+
     def play_random_now(self) -> Optional[Path]:
         if not self.enabled or not self._tracks:
             return None
@@ -228,7 +284,11 @@ class MusicPlayer:
         pool = [t for t in self._tracks if t != self._last_track] or self._tracks
         chosen = random.choice(pool)
         self._last_track = chosen
+        # Reset per-play bookkeeping so the finished cb can fire.
+        self._was_playing = False
+        self._exhausted = False
         self._play(chosen)
+        self._ensure_state_connection()
         return chosen
 
     def _play(self, p: Path) -> None:
@@ -240,7 +300,12 @@ class MusicPlayer:
         pl.play()
 
     def stop(self) -> None:
+        """User-initiated stop.  Marks exhausted so the StoppedState
+        transition that this call triggers does NOT fire
+        `on_finished_cb`."""
         if self._player is not None:
+            self._exhausted = True
+            self._was_playing = False
             self._player.stop()
 
 
